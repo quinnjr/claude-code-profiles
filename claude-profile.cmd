@@ -293,6 +293,8 @@ echo     which [name]            Show the resolved config directory path
 echo     skills                  List pool skills and their status for the profile
 echo     skills register ^<name^> ^<path^>   Add a skill directory to the shared pool
 echo     skills unregister [--force] ^<name^>   Remove a skill from the pool
+echo     skills install ^<owner/repo^> [profile]  Clone (or update) a GitHub skill repo
+echo                                      into a profile's skills directory
 echo     skills add ^<skill^> [profile]     Add a pool skill to a profile
 echo     skills remove ^<skill^> [profile]  Remove a pool skill from a profile
 echo     skills set ^<s1,s2,...^> [profile] Replace a profile's skill selection
@@ -313,10 +315,12 @@ echo.
 echo Skills: a shared pool at %%LOCALAPPDATA%%\claude-profiles\skills holds
 echo registered skills. A profile's skills.conf (one name per line, # comments^)
 echo selects the subset linked into ^<profile^>\skills; without one the profile
-echo gets every pool skill. Hand-made entries are never touched.
+echo gets every pool skill. Hand-made entries are never touched; 'skills install'
+echo clones GitHub repos there as such entries.
 echo.
 echo Examples:
 echo     claude-profile create work
+echo     claude-profile skills install quinnjr/my-skill work
 echo     claude-profile default work
 echo     call claude-profile use work     # activates "work" profile
 echo     claude                           # runs with "work" profile
@@ -1031,6 +1035,7 @@ if errorlevel 1 exit /b 1
 if "%~1"=="" goto :cmd_skills_list
 if /i "%~1"=="register"   goto :cmd_skills_register
 if /i "%~1"=="unregister" goto :cmd_skills_unregister
+if /i "%~1"=="install"    goto :cmd_skills_install
 if /i "%~1"=="add"        goto :cmd_skills_addremove
 if /i "%~1"=="remove"     goto :cmd_skills_addremove
 if /i "%~1"=="set"        goto :cmd_skills_set
@@ -1154,6 +1159,109 @@ exit /b 0
 if "!_mf_list: %_sk_name% =!"=="!_mf_list!" goto :eof
 echo claude-profile: note: profile '%~1' still lists '!_sk_name!' in skills.conf >&2
 goto :eof
+
+:: skills install <owner/repo> [profile] -- clones a GitHub repo into
+:: <profile>\skills\<repo> as a real directory (so sync never touches it),
+:: or fast-forwards an existing checkout of the same repo. A clone without
+:: SKILL.md at its root is rolled back.
+:cmd_skills_install
+if "%~2"=="" (
+    echo claude-profile: usage: claude-profile skills install ^<owner/repo^> [profile] >&2
+    exit /b 1
+)
+if not "%~4"=="" (
+    echo claude-profile: unexpected argument '%~4' >&2
+    exit /b 1
+)
+set "_si_spec=%~2"
+set "_si_owner="
+set "_si_repo="
+set "_si_rest="
+for /f "tokens=1,2,* delims=/" %%a in ("!_si_spec!") do (
+    set "_si_owner=%%a"
+    set "_si_repo=%%b"
+    set "_si_rest=%%c"
+)
+:: for /f merges consecutive delimiters and skips leading ones, so require
+:: the spec to round-trip exactly (rejects /x, x/, a//b, a/b/c).
+if defined _si_rest goto :cmd_skills_install_badspec
+if not defined _si_repo goto :cmd_skills_install_badspec
+if not "!_si_spec!"=="!_si_owner!/!_si_repo!" goto :cmd_skills_install_badspec
+echo !_si_owner!| findstr /R "^[a-zA-Z0-9][a-zA-Z0-9-]*$" >nul 2>&1 || goto :cmd_skills_install_badspec
+if /i "!_si_repo:~-4!"==".git" set "_si_repo=!_si_repo:~0,-4!"
+set "_vs_name=!_si_repo!"
+call :validate_skill_name
+if errorlevel 1 exit /b 1
+set "_si_url=https://github.com/!_si_owner!/!_si_repo!.git"
+call :skills_profile "%~3"
+if errorlevel 1 exit /b 1
+where git >nul 2>&1 || (
+    echo claude-profile: git is required for 'skills install' >&2
+    exit /b 1
+)
+set "_si_sdir=%DATA_DIR%\!_sp_name!\skills"
+set "_si_dst=!_si_sdir!\!_si_repo!"
+:: Non-interactive git: no terminal prompt and no Git Credential Manager
+:: window, so a missing or private repo fails instead of blocking.
+set "GIT_TERMINAL_PROMPT=0"
+set "GCM_INTERACTIVE=never"
+:: Link check first: `if exist` follows junctions, dir /AL sees the entry.
+set "_si_islink=0"
+if exist "!_si_sdir!\" (
+    for /f "usebackq delims=" %%e in (`dir /AL /B "!_si_sdir!" 2^>nul ^| findstr /I /X /C:"!_si_repo!" 2^>nul`) do set "_si_islink=1"
+)
+if "!_si_islink!"=="1" (
+    echo claude-profile: !_si_dst! is a link ^(pool skill or hand-made^); remove it first >&2
+    exit /b 1
+)
+if exist "!_si_dst!" goto :cmd_skills_install_update
+if not exist "!_si_sdir!\" mkdir "!_si_sdir!" >nul 2>&1
+if not exist "!_si_sdir!\" (
+    echo claude-profile: cannot create !_si_sdir! >&2
+    exit /b 1
+)
+echo Cloning !_si_url!...
+git -c credential.interactive=never clone --quiet --depth 1 -- "!_si_url!" "!_si_dst!"
+if errorlevel 1 (
+    if exist "!_si_dst!\" rmdir /s /q "!_si_dst!" >nul 2>&1
+    echo claude-profile: could not clone !_si_url! >&2
+    exit /b 1
+)
+if not exist "!_si_dst!\SKILL.md" (
+    rmdir /s /q "!_si_dst!" >nul 2>&1
+    echo claude-profile: !_si_owner!/!_si_repo! has no SKILL.md at its root; not installed >&2
+    exit /b 1
+)
+echo Installed skill '!_si_repo!' into profile '!_sp_name!'
+exit /b 0
+
+:cmd_skills_install_update
+if not exist "!_si_dst!\.git" (
+    echo claude-profile: !_si_dst! already exists and is not a git checkout >&2
+    exit /b 1
+)
+:: Raw config value, not `remote get-url`, so insteadOf rewrites don't break
+:: the comparison. GitHub names are case-insensitive (if /i).
+set "_si_origin="
+for /f "usebackq delims=" %%o in (`git -C "!_si_dst!" config --get remote.origin.url 2^>nul`) do set "_si_origin=%%o"
+set "_si_have=!_si_origin!"
+if /i "!_si_have:~-4!"==".git" set "_si_have=!_si_have:~0,-4!"
+if /i not "!_si_have!"=="https://github.com/!_si_owner!/!_si_repo!" (
+    echo claude-profile: !_si_dst! is a checkout of '!_si_origin!', not !_si_url! >&2
+    exit /b 1
+)
+echo Updating skill '!_si_repo!'...
+git -c credential.interactive=never -C "!_si_dst!" pull --ff-only --quiet
+if errorlevel 1 (
+    echo claude-profile: could not update !_si_dst! >&2
+    exit /b 1
+)
+echo Updated skill '!_si_repo!' in profile '!_sp_name!'
+exit /b 0
+
+:cmd_skills_install_badspec
+echo claude-profile: invalid repository '!_si_spec!': expected GitHub owner/repo ^(e.g. quinnjr/my-skill^) >&2
+exit /b 1
 
 :cmd_skills_addremove
 set "_sk_op=%~1"

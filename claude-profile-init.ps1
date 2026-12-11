@@ -1059,6 +1059,100 @@ function claude-profile {
                     Write-Host "Run 'claude-profile skills sync --all' to remove stale links from profiles."
                 }
 
+                'install' {
+                    $Spec = if ($args.Count -gt 2) { $args[2] } else { $null }
+                    $ProfileArg = if ($args.Count -gt 3) { $args[3] } else { $null }
+                    if (-not $Spec) {
+                        _cp_die 'usage: claude-profile skills install <owner/repo> [profile]'
+                        return
+                    }
+                    if ($args.Count -gt 4) {
+                        _cp_die "unexpected argument '$($args[4])'"
+                        return
+                    }
+                    # GitHub shorthand owner/repo (optional .git suffix); the
+                    # repo name becomes <profile>\skills\<repo>.
+                    if ($Spec -notmatch '^([A-Za-z0-9][A-Za-z0-9-]*)/([^/]+)$') {
+                        _cp_die "invalid repository '$Spec': expected GitHub owner/repo (e.g. quinnjr/my-skill)"
+                        return
+                    }
+                    $GhOwner = $Matches[1]
+                    $GhRepo = $Matches[2] -replace '\.git$', ''
+                    if (-not (_cp_validate_skill_name $GhRepo)) { return }
+                    $GhUrl = "https://github.com/$GhOwner/$GhRepo.git"
+                    $ProfileName = _cp_skills_profile $ProfileArg
+                    if (-not $ProfileName) { return }
+                    if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+                        _cp_die "git is required for 'skills install'"
+                        return
+                    }
+                    $SkillsDir = Join-Path (Join-Path $DataDir $ProfileName) 'skills'
+                    $Dst = Join-Path $SkillsDir $GhRepo
+                    $Existing = Get-Item -LiteralPath $Dst -Force -ErrorAction SilentlyContinue
+                    # Non-interactive git: no terminal prompt and no Git
+                    # Credential Manager window, so a missing or private repo
+                    # fails instead of blocking.
+                    $PrevPrompt = $env:GIT_TERMINAL_PROMPT
+                    $PrevGcm = $env:GCM_INTERACTIVE
+                    $env:GIT_TERMINAL_PROMPT = '0'
+                    $env:GCM_INTERACTIVE = 'never'
+                    try {
+                        if ($Existing) {
+                            if ($Existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                                _cp_die "$Dst is a link (pool skill or hand-made); remove it first"
+                                return
+                            }
+                            if (-not (Test-Path -LiteralPath (Join-Path $Dst '.git'))) {
+                                _cp_die "$Dst already exists and is not a git checkout"
+                                return
+                            }
+                            # Raw config value, not 'remote get-url', so insteadOf
+                            # rewrites don't break the comparison. GitHub names are
+                            # case-insensitive.
+                            $Origin = & git -C $Dst config --get remote.origin.url
+                            $Have = "$Origin" -replace '\.git$', ''
+                            $Want = $GhUrl -replace '\.git$', ''
+                            if (-not [string]::Equals($Have, $Want, [System.StringComparison]::OrdinalIgnoreCase)) {
+                                _cp_die "$Dst is a checkout of '$Origin', not $GhUrl"
+                                return
+                            }
+                            Write-Host "Updating skill '$GhRepo'..."
+                            & git -c credential.interactive=never -C $Dst pull --ff-only --quiet
+                            if ($LASTEXITCODE -ne 0) {
+                                _cp_die "could not update $Dst"
+                                return
+                            }
+                            Write-Host "Updated skill '$GhRepo' in profile '$ProfileName'"
+                            return
+                        }
+                        New-Item -ItemType Directory -Path $SkillsDir -Force | Out-Null
+                        Write-Host "Cloning $GhUrl..."
+                        & git -c credential.interactive=never clone --quiet --depth 1 -- $GhUrl $Dst
+                        if ($LASTEXITCODE -ne 0) {
+                            if (Test-Path -LiteralPath $Dst) { Remove-Item -LiteralPath $Dst -Recurse -Force }
+                            _cp_die "could not clone $GhUrl"
+                            return
+                        }
+                        if (-not (Test-Path -LiteralPath (Join-Path $Dst 'SKILL.md') -PathType Leaf)) {
+                            Remove-Item -LiteralPath $Dst -Recurse -Force
+                            _cp_die "$GhOwner/$GhRepo has no SKILL.md at its root; not installed"
+                            return
+                        }
+                        Write-Host "Installed skill '$GhRepo' into profile '$ProfileName'"
+                    } finally {
+                        if ($null -eq $PrevPrompt) {
+                            Remove-Item Env:\GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
+                        } else {
+                            $env:GIT_TERMINAL_PROMPT = $PrevPrompt
+                        }
+                        if ($null -eq $PrevGcm) {
+                            Remove-Item Env:\GCM_INTERACTIVE -ErrorAction SilentlyContinue
+                        } else {
+                            $env:GCM_INTERACTIVE = $PrevGcm
+                        }
+                    }
+                }
+
                 { $_ -eq 'add' -or $_ -eq 'remove' } {
                     $Op = $Sub
                     $SkillName = if ($args.Count -gt 2) { $args[2] } else { $null }
@@ -1309,6 +1403,9 @@ Commands:
                             Add a skill directory to the shared pool
     skills unregister [--force] <name>
                             Remove a skill from the pool
+    skills install <owner/repo> [profile]
+                            Clone (or update) a GitHub skill repo into a
+                            profile's skills directory
     skills add <skill> [profile]
                             Add a pool skill to a profile
     skills remove <skill> [profile]
@@ -1336,12 +1433,14 @@ to switch silently.
 Skills: a shared pool at <data-dir>\skills holds registered skills. A
 profile's skills.conf (one name per line, # comments) selects the subset
 linked into <profile>\skills; without one the profile gets every pool
-skill. Hand-made entries in <profile>\skills are never touched.
+skill. Hand-made entries in <profile>\skills are never touched;
+'skills install' clones GitHub repos there as such entries.
 
 Examples:
     claude-profile create work
     claude-profile skills register humanize C:\skills\humanize
     claude-profile skills set humanize,optimize work
+    claude-profile skills install quinnjr/my-skill work
     claude-profile default work
     claude-profile use work
     claude                          # runs with "work" profile
