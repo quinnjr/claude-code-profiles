@@ -79,7 +79,9 @@ name collisions warn and the unmanaged entry wins. Sync never runs on
 directory that sync leaves alone. Re-running it on a checkout whose raw
 `remote.origin.url` matches (case-insensitively, `.git` optional) does
 `git pull --ff-only`; a clone without a root `SKILL.md` is removed.
-`GIT_TERMINAL_PROMPT=0` keeps a missing/private repo from prompting. In cmd, link targets are read by
+`GIT_TERMINAL_PROMPT=0` plus `GCM_INTERACTIVE=never` /
+`-c credential.interactive=never` keep a missing/private repo from
+prompting (terminal or Git Credential Manager window). In cmd, link targets are read by
 parsing `dir /AL` output and managed detection is an exact-target
 comparison against `<pool>\<name>`.
 

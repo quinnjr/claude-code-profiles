@@ -303,7 +303,9 @@ _cp_github_skill() {
 # Clones $_cp_gh_url into <profile dir $1>/skills/$_cp_gh_repo as a git
 # checkout, or fast-forwards it when that checkout already exists. The
 # result is a real directory, so sync treats it as unmanaged and never
-# removes it. A clone without SKILL.md at its root is rolled back.
+# removes it. A clone without SKILL.md at its root is rolled back. Git is
+# run non-interactively (no terminal prompt, no Git Credential Manager
+# window) so a missing or private repo fails instead of blocking.
 _cp_skills_install() {
     _cp_si_dst="$1/skills/${_cp_gh_repo}"
     if ! command -v git >/dev/null 2>&1; then
@@ -333,7 +335,8 @@ _cp_skills_install() {
                 ;;
         esac
         printf "Updating skill '%s'...\n" "$_cp_gh_repo"
-        GIT_TERMINAL_PROMPT=0 git -C "$_cp_si_dst" pull --ff-only --quiet || {
+        GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never \
+            git -c credential.interactive=never -C "$_cp_si_dst" pull --ff-only --quiet || {
             _cp_die "could not update ${_cp_si_dst}"
             return 1
         }
@@ -342,7 +345,8 @@ _cp_skills_install() {
     fi
     mkdir -p "$1/skills" || { _cp_die "cannot create $1/skills"; return 1; }
     printf 'Cloning %s...\n' "$_cp_gh_url"
-    GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 -- "$_cp_gh_url" "$_cp_si_dst" || {
+    GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never \
+        git -c credential.interactive=never clone --quiet --depth 1 -- "$_cp_gh_url" "$_cp_si_dst" || {
         rm -rf "$_cp_si_dst"
         _cp_die "could not clone ${_cp_gh_url}"
         return 1

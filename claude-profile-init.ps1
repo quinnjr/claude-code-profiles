@@ -1089,8 +1089,13 @@ function claude-profile {
                     $SkillsDir = Join-Path (Join-Path $DataDir $ProfileName) 'skills'
                     $Dst = Join-Path $SkillsDir $GhRepo
                     $Existing = Get-Item -LiteralPath $Dst -Force -ErrorAction SilentlyContinue
+                    # Non-interactive git: no terminal prompt and no Git
+                    # Credential Manager window, so a missing or private repo
+                    # fails instead of blocking.
                     $PrevPrompt = $env:GIT_TERMINAL_PROMPT
+                    $PrevGcm = $env:GCM_INTERACTIVE
                     $env:GIT_TERMINAL_PROMPT = '0'
+                    $env:GCM_INTERACTIVE = 'never'
                     try {
                         if ($Existing) {
                             if ($Existing.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
@@ -1112,7 +1117,7 @@ function claude-profile {
                                 return
                             }
                             Write-Host "Updating skill '$GhRepo'..."
-                            & git -C $Dst pull --ff-only --quiet
+                            & git -c credential.interactive=never -C $Dst pull --ff-only --quiet
                             if ($LASTEXITCODE -ne 0) {
                                 _cp_die "could not update $Dst"
                                 return
@@ -1122,7 +1127,7 @@ function claude-profile {
                         }
                         New-Item -ItemType Directory -Path $SkillsDir -Force | Out-Null
                         Write-Host "Cloning $GhUrl..."
-                        & git clone --quiet --depth 1 -- $GhUrl $Dst
+                        & git -c credential.interactive=never clone --quiet --depth 1 -- $GhUrl $Dst
                         if ($LASTEXITCODE -ne 0) {
                             if (Test-Path -LiteralPath $Dst) { Remove-Item -LiteralPath $Dst -Recurse -Force }
                             _cp_die "could not clone $GhUrl"
@@ -1139,6 +1144,11 @@ function claude-profile {
                             Remove-Item Env:\GIT_TERMINAL_PROMPT -ErrorAction SilentlyContinue
                         } else {
                             $env:GIT_TERMINAL_PROMPT = $PrevPrompt
+                        }
+                        if ($null -eq $PrevGcm) {
+                            Remove-Item Env:\GCM_INTERACTIVE -ErrorAction SilentlyContinue
+                        } else {
+                            $env:GCM_INTERACTIVE = $PrevGcm
                         }
                     }
                 }

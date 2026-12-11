@@ -1201,7 +1201,10 @@ where git >nul 2>&1 || (
 )
 set "_si_sdir=%DATA_DIR%\!_sp_name!\skills"
 set "_si_dst=!_si_sdir!\!_si_repo!"
+:: Non-interactive git: no terminal prompt and no Git Credential Manager
+:: window, so a missing or private repo fails instead of blocking.
 set "GIT_TERMINAL_PROMPT=0"
+set "GCM_INTERACTIVE=never"
 :: Link check first: `if exist` follows junctions, dir /AL sees the entry.
 set "_si_islink=0"
 if exist "!_si_sdir!\" (
@@ -1218,7 +1221,7 @@ if not exist "!_si_sdir!\" (
     exit /b 1
 )
 echo Cloning !_si_url!...
-git clone --quiet --depth 1 -- "!_si_url!" "!_si_dst!"
+git -c credential.interactive=never clone --quiet --depth 1 -- "!_si_url!" "!_si_dst!"
 if errorlevel 1 (
     if exist "!_si_dst!\" rmdir /s /q "!_si_dst!" >nul 2>&1
     echo claude-profile: could not clone !_si_url! >&2
@@ -1248,7 +1251,7 @@ if /i not "!_si_have!"=="https://github.com/!_si_owner!/!_si_repo!" (
     exit /b 1
 )
 echo Updating skill '!_si_repo!'...
-git -C "!_si_dst!" pull --ff-only --quiet
+git -c credential.interactive=never -C "!_si_dst!" pull --ff-only --quiet
 if errorlevel 1 (
     echo claude-profile: could not update !_si_dst! >&2
     exit /b 1
