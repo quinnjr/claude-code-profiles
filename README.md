@@ -50,6 +50,7 @@ claude -p "explain this code"
 | `claude-profile skills` | List pool skills and their status for the profile |
 | `claude-profile skills register <name> <path>` | Add a skill directory to the shared pool |
 | `claude-profile skills unregister [--force] <name>` | Remove a skill from the pool |
+| `claude-profile skills install <owner/repo> [profile]` | Clone (or update) a GitHub skill repo into one profile |
 | `claude-profile skills add <skill> [profile]` | Add a pool skill to a profile |
 | `claude-profile skills remove <skill> [profile]` | Remove a pool skill from a profile |
 | `claude-profile skills set <s1,s2,...> [profile]` | Replace a profile's skill selection |
@@ -184,6 +185,24 @@ How it works:
   After registering or unregistering pool skills, run
   `claude-profile skills sync --all` to propagate.
 - The profile name `skills` is reserved for the pool directory.
+
+#### Installing a skill from GitHub
+
+To give a single profile a skill published as its own GitHub repository
+(with `SKILL.md` at the repo root), install it by `owner/repo`:
+
+```sh
+claude-profile skills install quinnjr/my-skill work
+```
+
+This clones `https://github.com/quinnjr/my-skill.git` (shallow) into
+`<data-dir>/work/skills/my-skill/`, so the repository name becomes the skill
+name and must use only letters, digits, hyphens and underscores. Omit the
+profile to target the active (or default) profile. Running the same command
+again fast-forwards the existing checkout instead of cloning. The clone is a
+real directory, so it belongs to that profile alone, is not part of the
+shared pool, and is never touched by sync. A repository without a root
+`SKILL.md` is rejected and its clone removed. `git` must be on `PATH`.
 
 Filtered profiles are annotated in `claude-profile list` (e.g.
 `work [skills: 3/12]`) and in the bare `claude-profile` status output
