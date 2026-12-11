@@ -278,6 +278,83 @@ _cp_skills_sync_one() {
     return 0
 }
 
+# Parses GitHub shorthand $1 ("owner/repo", optional ".git" suffix) into
+# _cp_gh_owner, _cp_gh_repo (also the skill name) and _cp_gh_url. The repo
+# name must be a valid skill name since it becomes <profile>/skills/<repo>.
+_cp_github_skill() {
+    _cp_gh_owner="${1%%/*}"
+    _cp_gh_repo="${1#*/}"
+    _cp_gh_repo="${_cp_gh_repo%.git}"
+    case "$1" in
+        */*/*|/*|*/) _cp_gh_owner="" ;;
+        */*) ;;
+        *) _cp_gh_owner="" ;;
+    esac
+    case "$_cp_gh_owner" in
+        ""|-*|*[!A-Za-z0-9-]*)
+            _cp_die "invalid repository '$1': expected GitHub owner/repo (e.g. quinnjr/my-skill)"
+            return 1
+            ;;
+    esac
+    _cp_validate_skill_name "$_cp_gh_repo" || return 1
+    _cp_gh_url="https://github.com/${_cp_gh_owner}/${_cp_gh_repo}.git"
+}
+
+# Clones $_cp_gh_url into <profile dir $1>/skills/$_cp_gh_repo as a git
+# checkout, or fast-forwards it when that checkout already exists. The
+# result is a real directory, so sync treats it as unmanaged and never
+# removes it. A clone without SKILL.md at its root is rolled back.
+_cp_skills_install() {
+    _cp_si_dst="$1/skills/${_cp_gh_repo}"
+    if ! command -v git >/dev/null 2>&1; then
+        _cp_die "git is required for 'skills install'"
+        return 1
+    fi
+    if [ -L "$_cp_si_dst" ]; then
+        _cp_die "${_cp_si_dst} is a link (pool skill or hand-made); remove it first"
+        return 1
+    fi
+    if [ -e "$_cp_si_dst" ]; then
+        if [ ! -d "${_cp_si_dst}/.git" ]; then
+            _cp_die "${_cp_si_dst} already exists and is not a git checkout"
+            return 1
+        fi
+        # Raw config value, not 'remote get-url', so a user's insteadOf
+        # rewrites (e.g. GitHub over SSH) don't break the comparison.
+        # GitHub owner/repo names are case-insensitive.
+        _cp_si_origin=$(git -C "$_cp_si_dst" config --get remote.origin.url 2>/dev/null)
+        _cp_si_have=$(printf '%s' "${_cp_si_origin%.git}" | tr '[:upper:]' '[:lower:]')
+        _cp_si_want=$(printf '%s' "${_cp_gh_url%.git}" | tr '[:upper:]' '[:lower:]')
+        case "$_cp_si_have" in
+            "$_cp_si_want") ;;
+            *)
+                _cp_die "${_cp_si_dst} is a checkout of '${_cp_si_origin}', not ${_cp_gh_url}"
+                return 1
+                ;;
+        esac
+        printf "Updating skill '%s'...\n" "$_cp_gh_repo"
+        GIT_TERMINAL_PROMPT=0 git -C "$_cp_si_dst" pull --ff-only --quiet || {
+            _cp_die "could not update ${_cp_si_dst}"
+            return 1
+        }
+        printf "Updated skill '%s' in profile '%s'\n" "$_cp_gh_repo" "$_cp_sp_name"
+        return 0
+    fi
+    mkdir -p "$1/skills" || { _cp_die "cannot create $1/skills"; return 1; }
+    printf 'Cloning %s...\n' "$_cp_gh_url"
+    GIT_TERMINAL_PROMPT=0 git clone --quiet --depth 1 -- "$_cp_gh_url" "$_cp_si_dst" || {
+        rm -rf "$_cp_si_dst"
+        _cp_die "could not clone ${_cp_gh_url}"
+        return 1
+    }
+    if [ ! -f "${_cp_si_dst}/SKILL.md" ]; then
+        rm -rf "$_cp_si_dst"
+        _cp_die "${_cp_gh_owner}/${_cp_gh_repo} has no SKILL.md at its root; not installed"
+        return 1
+    fi
+    printf "Installed skill '%s' into profile '%s'\n" "$_cp_gh_repo" "$_cp_sp_name"
+}
+
 # Resolves the profile a skills command acts on into _cp_sp_name: the
 # explicit argument $1 if given, else the active profile, else the
 # default. Uses $_cp_data / $_cp_default_file.
@@ -1293,6 +1370,21 @@ SETTINGSEOF
                     printf "Run 'claude-profile skills sync --all' to remove stale links from profiles.\\n"
                     ;;
 
+                install)
+                    shift
+                    if [ -z "${1:-}" ]; then
+                        _cp_die "usage: claude-profile skills install <owner/repo> [profile]"
+                        return 1
+                    fi
+                    if [ -n "${3:-}" ]; then
+                        _cp_die "unexpected argument '$3'"
+                        return 1
+                    fi
+                    _cp_github_skill "$1" || return 1
+                    _cp_skills_profile "${2:-}" || return 1
+                    _cp_skills_install "${_cp_data}/${_cp_sp_name}" || return 1
+                    ;;
+
                 add|remove)
                     _cp_sk_op="$1"
                     shift
@@ -1487,6 +1579,9 @@ Commands:
                             Add a skill directory to the shared pool
     skills unregister [--force] <name>
                             Remove a skill from the pool
+    skills install <owner/repo> [profile]
+                            Clone (or update) a GitHub skill repo into a
+                            profile's skills directory
     skills add <skill> [profile]
                             Add a pool skill to a profile
     skills remove <skill> [profile]
@@ -1514,13 +1609,15 @@ to switch silently.
 Skills: a shared pool at <data-dir>/skills holds registered skills. A
 profile's skills.conf (one name per line, # comments) selects the subset
 linked into <profile>/skills; without one the profile gets every pool
-skill. Hand-made entries in <profile>/skills are never touched.
+skill. Hand-made entries in <profile>/skills are never touched;
+'skills install' clones GitHub repos there as such entries.
 
 Examples:
     claude-profile create work
     claude-profile create --init work
     claude-profile skills register humanize ~/skills/humanize
     claude-profile skills set humanize,optimize work
+    claude-profile skills install quinnjr/my-skill work
     claude-profile default work
     claude-profile use work
     claude                          # runs with "work" profile

@@ -71,7 +71,15 @@ undesired, then create missing ones. A link is *managed* iff its literal
 target lies under the pool directory — anything else in
 `<profile>/skills/` (hand-made symlinks, real dirs) is never touched;
 name collisions warn and the unmanaged entry wins. Sync never runs on
-`use` or the auto-switch hot path. In cmd, link targets are read by
+`use` or the auto-switch hot path.
+
+`skills install <owner/repo> [profile]` shallow-clones
+`https://github.com/<owner>/<repo>.git` straight into
+`<profile>/skills/<repo>` (not the pool), so the result is an unmanaged real
+directory that sync leaves alone. Re-running it on a checkout whose raw
+`remote.origin.url` matches (case-insensitively, `.git` optional) does
+`git pull --ff-only`; a clone without a root `SKILL.md` is removed.
+`GIT_TERMINAL_PROMPT=0` keeps a missing/private repo from prompting. In cmd, link targets are read by
 parsing `dir /AL` output and managed detection is an exact-target
 comparison against `<pool>\<name>`.
 
