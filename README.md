@@ -266,6 +266,16 @@ This doesn't block `claude` from running — it's just letting you know
 update notifications may be unreliable until the underlying issue is
 fixed.
 
+## Inside Claude Code
+
+Claude Code runs its `!` commands and Bash tool in a snapshot of your shell
+that keeps `claude` and `claude-profile` but drops every function whose name
+starts with a single `_`, including the `_cp_*` helpers they rely on. When a
+helper is missing, both re-source `claude-profile.sh` from the install
+directory (via `claude-profile-reload`), so they work there too. If you wrap
+`claude` in your own function, give your copy of the original a name without a
+leading `_` (or reload on demand the same way), or the snapshot will drop it.
+
 ## Platform Support
 
 | Script | Platform | Shell |
