@@ -6,14 +6,15 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Cross-platform shell functions for managing multiple Claude Code configuration profiles via `CLAUDE_CONFIG_DIR`. Each profile is a complete, isolated config directory. A transparent `claude()` wrapper auto-resolves the active profile so users just run `claude` normally.
 
-Three equivalent implementations: POSIX sh (sourced), PowerShell (dot-sourced), and Windows cmd batch.
+Four equivalent implementations: POSIX sh (sourced), fish (sourced), PowerShell (dot-sourced), and Windows cmd batch.
 
 ## Architecture
 
-The POSIX and PowerShell implementations are sourceable function files (not standalone scripts). They each define two functions: `claude()` (transparent wrapper) and `claude-profile()` (management). The cmd batch script is standalone since cmd lacks a function-sourcing mechanism.
+The POSIX, fish and PowerShell implementations are sourceable function files (not standalone scripts). They each define two functions: `claude()` (transparent wrapper) and `claude-profile()` (management). The cmd batch script is standalone since cmd lacks a function-sourcing mechanism.
 
 - **`claude-profile.sh`** (POSIX sh) — reference implementation. Sourced in `.bashrc`/`.zshrc`. Provides `claude()` wrapper that auto-resolves the default profile before calling the real binary via `command claude`. Provides `claude-profile()` for management commands. Strict POSIX only: no `local`, no `[[ ]]`, no arrays, no bashisms. Uses `printf` over `echo`, `_cp_`-prefixed variables, `return` (not `exit` — runs in user's shell). On Git Bash / MSYS2 (detected via `$MSYSTEM`), profiles are stored at `%LOCALAPPDATA%\claude-profiles\` and paths are converted via `cygpath -w` before invoking `claude.exe` so they are shared with the cmd/PowerShell implementations.
 - **`claude-profile-init.ps1`** (PowerShell 5.1+/pwsh 6+) — cross-platform. Dot-sourced in `$PROFILE`. Same two-function model. Uses `$args` manual parsing (not `param()`) to avoid conflicts with PowerShell parameter binding. `Get-Command -CommandType Application` to find the real `claude` binary past the function.
+- **`claude-profile.fish`** (fish) — native port for Linux/macOS/WSL, sourced from `config.fish`. Same commands and on-disk layout as the POSIX file (profiles, `.claude-profile`, skill pool, update cache are shared). Helpers return values on stdout since fish functions can't set caller locals; directory changes are hooked with `--on-variable PWD`. Its help text is the POSIX help text verbatim. Parity check: run the same command script under `zsh -f` (sourcing the `.sh`) and `fish -N` (sourcing the `.fish`) against fresh data dirs and diff the transcripts.
 - **`claude-profile.cmd`** (Windows batch) — standalone script. Uses `goto :label` dispatch, `setlocal enabledelayedexpansion`, `endlocal & set` idiom to leak `CLAUDE_CONFIG_DIR` to the caller. No transparent `claude` wrapper (cmd limitation). Users run `call claude-profile.cmd use <name>` then `claude` separately.
 
 Claude Code's shell snapshots (used by its `!` commands and Bash tool) keep `claude()`/`claude-profile()` but drop every single-underscore function and unexported variable. Both functions therefore start by checking for `_cp_data_dir` and, if it is missing, call `claude-profile-reload` (deliberately not `_`-prefixed), which re-sources `claude-profile.sh` from the install directory. PowerShell and cmd are not snapshotted, so they need no equivalent.
@@ -46,7 +47,7 @@ A `.claude-profile` file (first non-empty, non-comment line = profile name) swit
 
 The pin is tracked via an exported `CLAUDE_PROFILE_AUTO_SET` marker: auto-switching only manages `CLAUDE_CONFIG_DIR` when its value equals that marker, so anything set by hand (or inherited from outside) is left alone. Exporting it means nested shells keep auto-managing rather than treating the inherited value as manual.
 
-Directory-change hooks differ per shell: zsh `chpwd`, bash `PROMPT_COMMAND`, `cd` wrapper elsewhere; PowerShell 6+ `LocationChangedAction`, PowerShell 5.1 `prompt` wrapper. cmd.exe has no hook — a bare `call claude-profile.cmd` resolves the dotfile at invocation time instead.
+Directory-change hooks differ per shell: zsh `chpwd`, bash `PROMPT_COMMAND`, fish `--on-variable PWD`, `cd` wrapper elsewhere; PowerShell 6+ `LocationChangedAction`, PowerShell 5.1 `prompt` wrapper. cmd.exe has no hook — a bare `call claude-profile.cmd` resolves the dotfile at invocation time instead.
 
 Because bash re-runs the resolver on every prompt, `_cp_auto_switch` short-circuits when `$PWD` is unchanged and the upward walk uses only parameter expansion (no `dirname` fork per component). That short-circuit also rate-limits the "invalid/missing profile" warnings to once per directory entry.
 

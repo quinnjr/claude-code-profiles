@@ -136,7 +136,8 @@ Precedence and control:
   current directory.
 
 Hooking into directory changes is per-shell: zsh uses `chpwd`, bash uses
-`PROMPT_COMMAND`, and other POSIX shells get a `cd` wrapper. PowerShell 6+
+`PROMPT_COMMAND`, fish uses a `PWD` variable event (so `pushd`/`popd`/`prevd`
+are covered too), and other POSIX shells get a `cd` wrapper. PowerShell 6+
 uses `LocationChangedAction`; Windows PowerShell 5.1 hooks the `prompt`
 function.
 
@@ -260,9 +261,6 @@ updating, restart your shell (or `source ~/.bashrc` /
 version — cmd.exe re-reads the file on every `call`, so no restart is needed
 there.
 
-fish has no passive update check yet; run `claude-profile update` (or
-`claude-profile version`) from fish, or rely on the notice from bash/zsh.
-
 To disable the passive check entirely, set:
 
 ```sh
@@ -301,7 +299,7 @@ leading `_` (or reload on demand the same way), or the snapshot will drop it.
 
 ### fish Support
 
-fish is not POSIX-compatible, so it cannot source `claude-profile.sh`. `claude-profile.fish` is a native fish port with the same commands and the same on-disk profile layout, so profiles created from bash/zsh are visible in fish and vice versa. The installer detects fish and sources the fish version from `config.fish` automatically. (Git Bash / MSYS2 path handling is bash/zsh-only; fish is not available on those platforms.)
+fish is not POSIX-compatible, so it cannot source `claude-profile.sh`. `claude-profile.fish` is a native fish port with the same commands and behavior (directory-local profiles, auto-switching, the skill pool, update checks) and the same on-disk layout, so profiles, `.claude-profile` files, skill pools and the update cache are shared with bash/zsh. The installer detects fish and sources the fish version from `config.fish` automatically. (Git Bash / MSYS2 path handling is bash/zsh-only; fish is not available on those platforms.)
 
 ### Git Bash / MSYS2 Support
 

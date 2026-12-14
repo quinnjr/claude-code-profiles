@@ -739,7 +739,9 @@ _cp_write_update_cache() {
     mkdir -p "$_cp_wuc_dir" 2>/dev/null || { _cp_warn_cache_write_failure "$_cp_wuc_dir" "$1"; return 1; }
     _cp_wuc_file="${_cp_wuc_dir}/.update-check"
     _cp_wuc_tmp="${_cp_wuc_file}.tmp.$$"
-    if ! printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$_cp_wuc_tmp" 2>/dev/null; then
+    # Braces so 2>/dev/null is in place before the > redirection is tried;
+    # otherwise the shell prints its own "permission denied".
+    if ! { printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$_cp_wuc_tmp"; } 2>/dev/null; then
         rm -f "$_cp_wuc_tmp" 2>/dev/null
         _cp_warn_cache_write_failure "$_cp_wuc_dir" "$1"
         return 1
@@ -1668,14 +1670,13 @@ claude-profile() {
                     _cp_sk_file="${_cp_data}/${_cp_sp_name}/skills.conf"
                     _cp_sk_tmp="${_cp_sk_file}.tmp.$$"
                     : > "$_cp_sk_tmp" || { _cp_die "could not write skills.conf"; return 1; }
-                    _cp_sk_old_ifs="$IFS"
-                    IFS=','
-                    set -f
-                    # shellcheck disable=SC2086  # word splitting on commas is the point
-                    set -- $_cp_sk_list
-                    set +f
-                    IFS="$_cp_sk_old_ifs"
-                    for _cp_sk_name in "$@"; do
+                    # Split on commas with parameter expansion, not IFS word
+                    # splitting: zsh does not word-split unquoted variables,
+                    # so `set -- $list` would yield the whole list as one name.
+                    _cp_sk_rest="${_cp_sk_list},"
+                    while [ -n "$_cp_sk_rest" ]; do
+                        _cp_sk_name="${_cp_sk_rest%%,*}"
+                        _cp_sk_rest="${_cp_sk_rest#*,}"
                         [ -n "$_cp_sk_name" ] || continue
                         _cp_validate_skill_name "$_cp_sk_name" || { rm -f "$_cp_sk_tmp"; return 1; }
                         if [ ! -d "${_cp_sk_pool}/${_cp_sk_name}" ]; then
