@@ -383,8 +383,14 @@ function Get-CPLinkTarget {
     }
     if (-not $item.LinkType) { return $null }
     $target = @($item.Target) | Select-Object -First 1
-    if ($target) { return [string]$target }
-    return $null
+    if (-not $target) { return $null }
+    $target = [string]$target
+    # Windows PowerShell returns a symlink's raw substitute name with only
+    # the \??\ prefix removed, so a UNC target reads as UNC\server\share.
+    if ((Test-CPIsWindows) -and $target.StartsWith('UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $target = '\\' + $target.Substring(4)
+    }
+    return $target
 }
 
 # Removes a link without touching its target. FileSystemInfo.Delete() is
@@ -542,6 +548,255 @@ function Sync-CPProfileSkills {
     return $true
 }
 
+# --- Profile settings helpers (create --init, show, edit, clone) ---
+
+# $true on Windows (PowerShell 5.1 Desktop or pwsh with $IsWindows).
+function Test-CPIsWindows {
+    return [bool]($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop'))
+}
+
+# Writes a settings.json skeleton to $Path (UTF-8 without BOM, LF endings,
+# byte-identical to the sh and cmd skeletons apart from cmd's CRLF).
+function Write-CPSettingsSkeleton {
+    param([string]$Path)
+    $lines = @(
+        '{'
+        '  "env": {'
+        '    "ANTHROPIC_API_KEY": "YOUR_API_KEY_HERE",'
+        '    "ANTHROPIC_BASE_URL": "https://YOUR_ENDPOINT_HERE",'
+        '    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "0"'
+        '  },'
+        '  "model": "claude-sonnet-4-6",'
+        '  "advisorModel": "claude-opus-4-8",'
+        '  "fallbackModel": ["claude-haiku-4-5"],'
+        '  "effortLevel": "high",'
+        '  "alwaysThinkingEnabled": false,'
+        '  "permissions": {'
+        '    "allow": [],'
+        '    "deny": []'
+        '  },'
+        '  "autoMemoryEnabled": true,'
+        '  "autoCompactEnabled": true,'
+        '  "fileCheckpointingEnabled": true,'
+        '  "cleanupPeriodDays": 30,'
+        '  "language": "english",'
+        '  "editorMode": "normal",'
+        '  "preferredNotifChannel": "auto"'
+        '}'
+    )
+    $text = ($lines -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Opens $Path in $env:VISUAL or $env:EDITOR. On Windows, falls back to
+# notepad; elsewhere prints a diagnostic, as the sh version does. Returns
+# nothing: the editor must keep the console's stdout (callers must not pipe
+# this function, or a terminal editor would lose its terminal).
+function Open-CPEditor {
+    param([string]$Path)
+    $editor = $null
+    if ($env:VISUAL) {
+        $editor = $env:VISUAL
+    } elseif ($env:EDITOR) {
+        $editor = $env:EDITOR
+    } elseif ($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop')) {
+        $editor = 'notepad.exe'
+    }
+    if (-not $editor) {
+        $host.UI.WriteErrorLine("claude-profile: no `$VISUAL or `$EDITOR set; settings file is at: $Path")
+        return
+    }
+    & $editor $Path
+}
+
+# Recursively copies profile directory $Source to $Dest. Links (skill
+# junctions/symlinks) are recreated as links to the same target rather
+# than followed, so a clone never duplicates a skill source and managed
+# links stay managed. Copy-Item -Recurse would follow them.
+function Copy-CPProfileTree {
+    param([string]$Source, [string]$Dest)
+    New-Item -ItemType Directory -Path $Dest -ErrorAction Stop | Out-Null
+    foreach ($item in @(Get-ChildItem -LiteralPath $Source -Force -ErrorAction Stop)) {
+        $to = Join-Path $Dest $item.Name
+        $target = $null
+        # Only real links; a hard-linked file reports a LinkType too but is
+        # copied as a file.
+        if ($item.LinkType -eq 'SymbolicLink' -or $item.LinkType -eq 'Junction') {
+            $target = Get-CPLinkTarget -Path $item.FullName
+        }
+        if ($target -and (Test-CPIsWindows)) {
+            # Recreate the same kind of link with the target text verbatim,
+            # as robocopy /SJ /SL does: a junction stays a junction, a
+            # directory or file symlink stays one, and a relative target
+            # stays relative to the link. mklink, unlike New-Item, also
+            # accepts a missing target, so a dangling link clones as-is.
+            $kind = if ($item.LinkType -eq 'Junction') { '/J ' } elseif ($item.PSIsContainer) { '/D ' } else { '' }
+            & cmd.exe /d /c "mklink $kind`"$to`" `"$target`"" *> $null
+            if ($LASTEXITCODE -ne 0) {
+                throw "could not recreate link '$to' (a symbolic link needs Developer Mode or administrator rights)"
+            }
+        } elseif ($target -and $item.PSIsContainer) {
+            if (-not (New-CPSkillLink -Source $target -Dest $to)) {
+                throw "could not recreate link '$to'"
+            }
+        } elseif ($target) {
+            New-Item -ItemType SymbolicLink -Path $to -Target $target -ErrorAction Stop | Out-Null
+        } elseif ($item.PSIsContainer) {
+            Copy-CPProfileTree -Source $item.FullName -Dest $to
+        } else {
+            Copy-Item -LiteralPath $item.FullName -Destination $to -Force -ErrorAction Stop
+        }
+    }
+    # Mode last, as cp -R does: a read-only (0555) source directory must
+    # still be writable while its contents are copied in.
+    if (-not (Test-CPIsWindows)) {
+        Copy-CPUnixMode -Source $Source -Dest $Dest
+    }
+}
+
+# Deletes the tree at $Path without following links: each junction or
+# symlink is removed with FileSystemInfo.Delete(), which drops only the
+# link. Remove-Item -Recurse would follow junctions on Windows PowerShell
+# 5.1 and delete the skill sources they point at.
+function Remove-CPTreeNoFollow {
+    param([string]$Path)
+    $root = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $root) { return }
+    # Delete() refuses read-only entries (e.g. git objects in a repo that
+    # 'skills install' cloned), so clear the flag first. On Windows a link's
+    # attributes are its own; on Unix they describe the target and setting
+    # them chmods through the link, so links are left alone there (deleting
+    # a link never needs it).
+    $isUnixLink = $root.LinkType -and -not (Test-CPIsWindows)
+    if (-not $isUnixLink -and ($root.Attributes -band [System.IO.FileAttributes]::ReadOnly)) {
+        $root.Attributes = $root.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+    }
+    if ($root.LinkType -or -not $root.PSIsContainer) {
+        $root.Delete()
+        return
+    }
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)) {
+        Remove-CPTreeNoFollow -Path $child.FullName
+    }
+    $root.Delete()
+}
+
+# Gives directory $Dest the Unix permission bits of $Source, as cp -R does.
+# New-Item would leave the default (usually 0755), exposing a private 0700
+# profile directory to other users. If the mode cannot be copied, falls back
+# to 0700 rather than leaving the directory more open than its source.
+function Copy-CPUnixMode {
+    param([string]$Source, [string]$Dest)
+    try {
+        $mode = (Get-Item -LiteralPath $Source -Force).UnixFileMode
+        if ($null -ne $mode) {
+            (Get-Item -LiteralPath $Dest -Force).UnixFileMode = $mode
+            return
+        }
+    } catch { }
+    & chmod --reference="$Source" -- "$Dest" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        & chmod 700 -- "$Dest" 2>$null
+    }
+}
+
+# Returns the profile name from the default file, or $null when unset.
+function Get-CPDefaultName {
+    param([string]$DefaultFile)
+    if (-not (Test-Path -LiteralPath $DefaultFile -PathType Leaf)) { return $null }
+    $name = (Get-Content -LiteralPath $DefaultFile -Raw)
+    if ($null -eq $name) { return $null }
+    $name = $name.Trim()
+    if (-not $name) { return $null }
+    return $name
+}
+
+# Returns, for each argument of the function invocation $Invocation, whether
+# it was written as an array literal (claude --allowedTools Bash,Edit), or
+# $null when the source cannot be matched to $ArgCount arguments (splatting,
+# -name:value, an interactive call continued over several lines). Used to
+# pass arguments on exactly as a direct native call would: a typed literal
+# like Bash,Edit becomes one comma-joined argument, while an array held in a
+# variable ($dirs) or produced by an expression becomes separate arguments.
+function Get-CPArrayLiteralFlags {
+    param([System.Management.Automation.InvocationInfo]$Invocation, [int]$ArgCount)
+    try {
+        $errors = $null
+        $tokens = $null
+        $line = 1
+        # From a script file, parse the file so a call continued over several
+        # lines is seen whole; interactively only the first line is known.
+        if ($Invocation.ScriptName -and (Test-Path -LiteralPath $Invocation.ScriptName)) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($Invocation.ScriptName, [ref]$tokens, [ref]$errors)
+            $line = $Invocation.ScriptLineNumber
+        } else {
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($Invocation.Line, [ref]$tokens, [ref]$errors)
+        }
+        $offset = $Invocation.OffsetInLine
+        $cmd = $ast.Find({
+            param($n)
+            ($n -is [System.Management.Automation.Language.CommandAst]) -and
+            ($n.Extent.StartLineNumber -eq $line) -and
+            ($n.Extent.StartColumnNumber -eq $offset)
+        }, $true)
+        if (-not $cmd) { return $null }
+        $flags = New-Object System.Collections.Generic.List[bool]
+        $sawDoubleDash = $false
+        $elements = $cmd.CommandElements
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $e = $elements[$i]
+            if ($e -is [System.Management.Automation.Language.VariableExpressionAst] -and $e.Splatted) {
+                return $null
+            }
+            # PowerShell drops the first bare -- before the function sees it.
+            # Windows PowerShell parses it as a parameter token, pwsh 6+ as a
+            # bare word; a quoted '--' is passed through and kept.
+            if (-not $sawDoubleDash -and $e.Extent.Text -eq '--' -and
+                (($e -is [System.Management.Automation.Language.CommandParameterAst]) -or
+                 ($e -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                  $e.StringConstantType -eq 'BareWord'))) {
+                $sawDoubleDash = $true
+                continue
+            }
+            if ($e -is [System.Management.Automation.Language.CommandParameterAst]) {
+                if ($e.Argument) { return $null }
+                $flags.Add($false)
+                continue
+            }
+            $flags.Add($e -is [System.Management.Automation.Language.ArrayLiteralAst])
+        }
+        if ($flags.Count -ne $ArgCount) { return $null }
+        return ,$flags.ToArray()
+    } catch {
+        return $null
+    }
+}
+
+# Returns $Arguments (minus the first $Skip) as an array ready to splat into
+# a native command, matching what a direct native call would receive (see
+# Get-CPArrayLiteralFlags): array literals are joined with commas, any other
+# array is expanded into separate arguments. Built in a list and returned
+# with the unary comma so neither the pipeline nor an if-expression unrolls
+# it (a lone argument would otherwise become a bare string that splatting
+# spreads into characters).
+function ConvertTo-CPNativeArgs {
+    param([object[]]$Arguments, [int]$Skip = 0, [bool[]]$LiteralFlags = $null)
+    $list = New-Object System.Collections.Generic.List[object]
+    for ($i = $Skip; $i -lt $Arguments.Count; $i++) {
+        $a = $Arguments[$i]
+        if ($a -is [System.Array]) {
+            if ($LiteralFlags -and $LiteralFlags[$i]) {
+                $list.Add(($a -join ','))
+            } else {
+                foreach ($item in $a) { $list.Add($item) }
+            }
+        } else {
+            $list.Add($a)
+        }
+    }
+    return ,$list.ToArray()
+}
+
 # --- claude wrapper ---
 # Auto-resolves the default profile before calling the real claude binary.
 # If CLAUDE_CONFIG_DIR is already set (e.g. via 'claude-profile use'),
@@ -573,7 +828,15 @@ function claude {
         $host.UI.WriteErrorLine("claude-profile: 'claude' binary not found in PATH")
         return
     }
-    & $ClaudePath @args
+    $Flags = Get-CPArrayLiteralFlags -Invocation $MyInvocation -ArgCount $args.Count
+    $Forward = ConvertTo-CPNativeArgs -Arguments $args -LiteralFlags $Flags
+    # Forward pipeline input ('text' | claude -p) the way a direct native
+    # call would; without it claude would read the console instead.
+    if ($MyInvocation.ExpectingInput) {
+        $input | & $ClaudePath @Forward
+    } else {
+        & $ClaudePath @Forward
+    }
 }
 
 # --- claude-profile management function ---
@@ -806,9 +1069,24 @@ function claude-profile {
         }
 
         'create' {
-            $ArgName = if ($args.Count -gt 1) { $args[1] } else { $null }
+            $DoInit = $false
+            $ArgName = $null
+            foreach ($A in @($args | Select-Object -Skip 1)) {
+                $A = [string]$A
+                if ($A -eq '--init') {
+                    $DoInit = $true
+                } elseif ($A.StartsWith('-')) {
+                    _cp_die "unknown option '$A'"
+                    return
+                } elseif ($null -ne $ArgName) {
+                    _cp_die "unexpected argument '$A'"
+                    return
+                } else {
+                    $ArgName = $A
+                }
+            }
             if ([string]::IsNullOrEmpty($ArgName)) {
-                _cp_die 'usage: claude-profile create <name>'
+                _cp_die 'usage: claude-profile create [--init] <name>'
                 return
             }
             if (-not (_cp_validate_name $ArgName)) { return }
@@ -824,6 +1102,17 @@ function claude-profile {
             # (the backward-compatible "all" default). No pool: no-op.
             if (Test-Path (Get-CPSkillPoolDir) -PathType Container) {
                 Sync-CPProfileSkills -Name $ArgName | Out-Null
+            }
+            if ($DoInit) {
+                $Settings = Join-Path $ProfileDir 'settings.json'
+                Write-CPSettingsSkeleton -Path $Settings
+                Write-Host "Config skeleton written to: $Settings"
+                Write-Host 'Tip: remove "ANTHROPIC_BASE_URL" if using the default Anthropic endpoint.'
+                # Only an explicitly configured editor opens here; the
+                # Windows notepad fallback is reserved for 'edit'.
+                if ($env:VISUAL -or $env:EDITOR) {
+                    Open-CPEditor -Path $Settings
+                }
             }
         }
 
@@ -968,6 +1257,213 @@ function claude-profile {
             } else {
                 Write-Host 'Cancelled.'
             }
+        }
+
+        { $_ -eq 'rename' -or $_ -eq 'mv' } {
+            $Old = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            $New = if ($args.Count -gt 2) { [string]$args[2] } else { '' }
+            if (-not $Old -or -not $New) {
+                _cp_die 'usage: claude-profile rename <old> <new>'
+                return
+            }
+            if ($args.Count -gt 3) {
+                _cp_die "unexpected argument: '$($args[3])'"
+                return
+            }
+            if (-not (_cp_validate_name $Old)) { return }
+            if (-not (_cp_validate_name $New)) { return }
+            $OldDir = Join-Path $DataDir $Old
+            $NewDir = Join-Path $DataDir $New
+            if (-not (Test-Path -LiteralPath $OldDir -PathType Container)) {
+                _cp_die "profile '$Old' does not exist"
+                return
+            }
+            # Windows names are case-insensitive: 'rename work Work' targets the
+            # same directory, so it is a case change, not a collision.
+            $CaseOnly = (Test-CPIsWindows) -and ($Old -ieq $New) -and ($Old -cne $New)
+            if (-not $CaseOnly -and (Test-Path -LiteralPath $NewDir)) {
+                _cp_die "profile '$New' already exists"
+                return
+            }
+            try {
+                if (-not (Test-CPIsWindows)) {
+                    # Move-Item compares paths case-insensitively and refuses
+                    # 'a' -> 'A' even on a case-sensitive filesystem.
+                    [System.IO.Directory]::Move($OldDir, $NewDir)
+                } elseif ($CaseOnly) {
+                    # Move-Item refuses a case-only rename; go via a temp name,
+                    # and put it back rather than strand it there on failure.
+                    # The temporary name must not exist: Move-Item would put
+                    # the profile INSIDE an existing directory of that name.
+                    $TmpN = 0
+                    do {
+                        $TmpN++
+                        $TmpDir = Join-Path $DataDir ".rename-$PID-$TmpN"
+                    } while (Test-Path -LiteralPath $TmpDir)
+                    Move-Item -LiteralPath $OldDir -Destination $TmpDir -ErrorAction Stop
+                    try {
+                        Move-Item -LiteralPath $TmpDir -Destination $NewDir -ErrorAction Stop
+                    } catch {
+                        $MoveError = $_.Exception.Message
+                        try {
+                            Move-Item -LiteralPath $TmpDir -Destination $OldDir -ErrorAction Stop
+                        } catch {
+                            # Leaving it under the hidden temporary name without
+                            # saying so would make the profile look lost.
+                            throw "$MoveError; could not move it back either: its data is now at '$TmpDir' -- rename that folder to '$Old' by hand"
+                        }
+                        throw
+                    }
+                } else {
+                    Move-Item -LiteralPath $OldDir -Destination $NewDir -ErrorAction Stop
+                }
+            } catch {
+                _cp_die "could not rename profile '$Old': $($_.Exception.Message)"
+                return
+            }
+            # Test-Path is case-insensitive on Windows, so confirm the exact
+            # new name is what is actually listed.
+            $Listed = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ceq $New })
+            if ($Listed.Count -eq 0) {
+                _cp_die "could not rename profile '$Old'"
+                return
+            }
+            Write-Host "Renamed profile: $Old -> $New"
+            # Follow the rename through default and active pointers.
+            $CurDefault = Get-CPDefaultName -DefaultFile $DefaultFile
+            $DefaultMatches = if (Test-CPIsWindows) { $CurDefault -ieq $Old } else { $CurDefault -ceq $Old }
+            if ($CurDefault -and $DefaultMatches) {
+                [System.IO.File]::WriteAllText($DefaultFile, $New)
+                Write-Host "Updated default profile to: $New"
+            }
+            $ActiveMatches = if (Test-CPIsWindows) { $env:CLAUDE_CONFIG_DIR -ieq $OldDir } else { $env:CLAUDE_CONFIG_DIR -ceq $OldDir }
+            if ($env:CLAUDE_CONFIG_DIR -and $ActiveMatches) {
+                # Keep an auto-switched session auto-managed: the marker must
+                # track the new path or it would read as a manual setting.
+                $MarkerMatches = if (Test-CPIsWindows) { $env:CLAUDE_PROFILE_AUTO_SET -ieq $OldDir } else { $env:CLAUDE_PROFILE_AUTO_SET -ceq $OldDir }
+                if ($MarkerMatches) {
+                    $env:CLAUDE_PROFILE_AUTO_SET = $NewDir
+                }
+                $env:CLAUDE_CONFIG_DIR = $NewDir
+                Write-Host "Updated active profile to: $New"
+            }
+        }
+
+        { $_ -eq 'clone' -or $_ -eq 'copy' -or $_ -eq 'cp' } {
+            $Src = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            $Dst = if ($args.Count -gt 2) { [string]$args[2] } else { '' }
+            if (-not $Src -or -not $Dst) {
+                _cp_die 'usage: claude-profile clone <source> <dest>'
+                return
+            }
+            if ($args.Count -gt 3) {
+                _cp_die "unexpected argument: '$($args[3])'"
+                return
+            }
+            if (-not (_cp_validate_name $Src)) { return }
+            if (-not (_cp_validate_name $Dst)) { return }
+            $SrcDir = Join-Path $DataDir $Src
+            $DstDir = Join-Path $DataDir $Dst
+            if (-not (Test-Path -LiteralPath $SrcDir -PathType Container)) {
+                _cp_die "profile '$Src' does not exist"
+                return
+            }
+            if (Test-Path -LiteralPath $DstDir) {
+                _cp_die "profile '$Dst' already exists"
+                return
+            }
+            try {
+                Copy-CPProfileTree -Source $SrcDir -Dest $DstDir
+            } catch {
+                $Reason = $_.Exception.Message
+                # Never leave a half-built profile behind for list to show.
+                try {
+                    Remove-CPTreeNoFollow -Path $DstDir
+                } catch {
+                    _cp_die "could not remove the partial copy at $DstDir`: $($_.Exception.Message)"
+                }
+                _cp_die "could not clone profile '$Src': $Reason"
+                return
+            }
+            Write-Host "Cloned profile: $Src -> $Dst"
+            Write-Host "Config directory: $DstDir"
+        }
+
+        { $_ -eq 'exec' -or $_ -eq 'run' } {
+            $ArgName = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            if (-not $ArgName) {
+                _cp_die 'usage: claude-profile exec <name> [--] [claude args...]'
+                return
+            }
+            if (-not (_cp_validate_name $ArgName)) { return }
+            $ProfileDir = Join-Path $DataDir $ArgName
+            if (-not (Test-Path -LiteralPath $ProfileDir -PathType Container)) {
+                _cp_die "profile '$ArgName' does not exist. Create it with: claude-profile create $ArgName"
+                return
+            }
+            # No '--' stripping here: PowerShell itself consumes the first
+            # bare '--' on any function call, so that one already acted as
+            # the separator, and any '--' still in $args is meant for claude.
+            $Flags = Get-CPArrayLiteralFlags -Invocation $MyInvocation -ArgCount $args.Count
+            $Forward = ConvertTo-CPNativeArgs -Arguments $args -Skip 2 -LiteralFlags $Flags
+            $ClaudePath = (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue |
+                           Select-Object -First 1).Source
+            if (-not $ClaudePath) {
+                _cp_die "'claude' binary not found in PATH"
+                return
+            }
+            # Run the real binary with the profile set for this one command
+            # only; the session environment is restored afterwards.
+            $SavedDir = $env:CLAUDE_CONFIG_DIR
+            try {
+                $env:CLAUDE_CONFIG_DIR = $ProfileDir
+                if ($MyInvocation.ExpectingInput) {
+                    $input | & $ClaudePath @Forward
+                } else {
+                    & $ClaudePath @Forward
+                }
+            } finally {
+                if ($null -eq $SavedDir) {
+                    Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+                } else {
+                    $env:CLAUDE_CONFIG_DIR = $SavedDir
+                }
+            }
+        }
+
+        { $_ -eq 'show' -or $_ -eq 'cat' -or $_ -eq 'edit' } {
+            $Verb = if ($Command -eq 'edit') { 'edit' } else { 'show' }
+            $ArgName = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            if (-not $ArgName) {
+                $ArgName = Get-CPDefaultName -DefaultFile $DefaultFile
+                if (-not $ArgName) {
+                    _cp_die "usage: claude-profile $Verb <name> (no default profile set)"
+                    return
+                }
+            }
+            if (-not (_cp_validate_name $ArgName)) { return }
+            $ProfileDir = Join-Path $DataDir $ArgName
+            if (-not (Test-Path -LiteralPath $ProfileDir -PathType Container)) {
+                _cp_die "profile '$ArgName' does not exist. Create it with: claude-profile create $ArgName"
+                return
+            }
+            $Settings = Join-Path $ProfileDir 'settings.json'
+            if ($Verb -eq 'show') {
+                if (-not (Test-Path -LiteralPath $Settings -PathType Leaf)) {
+                    _cp_die "profile '$ArgName' has no settings.json. Create one with: claude-profile create --init $ArgName"
+                    return
+                }
+                # One string on the output stream, so it can be piped
+                # (e.g. into ConvertFrom-Json); the host adds the final newline.
+                [System.IO.File]::ReadAllText($Settings).TrimEnd("`r", "`n")
+                return
+            }
+            if (-not (Test-Path -LiteralPath $Settings -PathType Leaf)) {
+                Write-CPSettingsSkeleton -Path $Settings
+                Write-Host "Created config skeleton: $Settings"
+            }
+            Open-CPEditor -Path $Settings
         }
 
         'skills' {
@@ -1391,7 +1887,7 @@ Usage: claude-profile [command] [args...]
 Commands:
     (no command)            Show current profile status
     use <name>              Switch session to the named profile (pins it)
-    create <name>           Create a new profile
+    create [--init] <name>  Create a new profile (--init writes a settings.json skeleton)
     list, ls                List all profiles
     default [name]          Get or set the default profile
     local [name]            Show, set (.claude-profile), or --remove the
@@ -1418,6 +1914,12 @@ Commands:
     version                 Show the installed version
     update [--force]        Update to the latest release
     delete <name>           Delete a profile
+    rename <old> <new>      Rename a profile (follows default/active pointers)
+    clone <src> <dst>       Duplicate a profile, including its config
+    exec <name> [--] [args] Run claude with a profile once, without switching
+    show [name]             Print a profile's settings.json (default if omitted)
+    edit [name]             Open a profile's settings.json in `$VISUAL/`$EDITOR
+                            (notepad on Windows when neither is set)
     help, -h, --help        Show this help message
 
 The claude command automatically uses the default profile. Use
@@ -1437,13 +1939,15 @@ skill. Hand-made entries in <profile>\skills are never touched;
 'skills install' clones GitHub repos there as such entries.
 
 Examples:
-    claude-profile create work
+    claude-profile create --init work
     claude-profile skills register humanize C:\skills\humanize
     claude-profile skills set humanize,optimize work
     claude-profile skills install quinnjr/my-skill work
     claude-profile default work
     claude-profile use work
     claude                          # runs with "work" profile
+    claude-profile exec personal -- --version
+    claude-profile clone work work-experiment
     claude-profile                  # shows active/default status
     claude-profile local work       # pin this directory tree to "work"
     claude-profile local --remove   # drop the directory-local profile
@@ -1509,3 +2013,51 @@ Examples:
         }
     }
 }
+
+# --- Tab completion ---
+# claude-profile parses $args itself (no param block), so a native-style
+# completer sees the whole command line: subcommands at the first
+# position, profile names for subcommands that take one.
+
+function Get-CPProfileNames {
+    $dataDir = Get-CPDataDir
+    if (-not (Test-Path -LiteralPath $dataDir -PathType Container)) { return @() }
+    # The shared skill pool lives beside the profiles; it is not one.
+    return @(Get-ChildItem -LiteralPath $dataDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'skills' } | ForEach-Object { $_.Name })
+}
+
+$Script:CPCompleter = {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $words = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })
+    # Index of the word being completed: an empty current word means the
+    # cursor sits after the last element.
+    $index = $words.Count
+    if ($wordToComplete) { $index = $words.Count - 1 }
+    $candidates = @()
+    if ($index -le 1) {
+        $candidates = @('use', 'create', 'list', 'ls', 'default', 'local', 'auto', 'which',
+            'skills', 'delete', 'rename', 'mv', 'clone', 'copy', 'cp', 'exec', 'run',
+            'show', 'cat', 'edit', 'version', 'update', 'help')
+    } else {
+        switch ($words[1]) {
+            { $_ -in @('use', 'default', 'which', 'delete', 'rename', 'mv', 'clone', 'copy', 'cp',
+                       'exec', 'run', 'show', 'cat', 'edit') } {
+                $candidates = Get-CPProfileNames
+            }
+            'create' { $candidates = @('--init') }
+            'local' { $candidates = @('--remove') + (Get-CPProfileNames) }
+            'auto' { $candidates = @('on', 'off', 'status') }
+            'skills' {
+                if ($index -eq 2) {
+                    $candidates = @('register', 'unregister', 'install', 'add', 'remove', 'set', 'reset', 'sync')
+                }
+            }
+            'update' { $candidates = @('--force') }
+        }
+    }
+    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+    }
+}
+Register-ArgumentCompleter -Native -CommandName claude-profile -ScriptBlock $Script:CPCompleter

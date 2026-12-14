@@ -73,6 +73,48 @@ _cp_validate_name_core() {
     esac
 }
 
+# Writes a settings.json skeleton to the path given as $1.
+_cp_write_skeleton() {
+    cat > "$1" <<'SETTINGSEOF'
+{
+  "env": {
+    "ANTHROPIC_API_KEY": "YOUR_API_KEY_HERE",
+    "ANTHROPIC_BASE_URL": "https://YOUR_ENDPOINT_HERE",
+    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "0"
+  },
+  "model": "claude-sonnet-4-6",
+  "advisorModel": "claude-opus-4-8",
+  "fallbackModel": ["claude-haiku-4-5"],
+  "effortLevel": "high",
+  "alwaysThinkingEnabled": false,
+  "permissions": {
+    "allow": [],
+    "deny": []
+  },
+  "autoMemoryEnabled": true,
+  "autoCompactEnabled": true,
+  "fileCheckpointingEnabled": true,
+  "cleanupPeriodDays": 30,
+  "language": "english",
+  "editorMode": "normal",
+  "preferredNotifChannel": "auto"
+}
+SETTINGSEOF
+}
+
+# Opens path $1 in $VISUAL or $EDITOR, if either is set. Returns 1 with a
+# diagnostic if neither is available.
+_cp_open_editor() {
+    if [ -n "${VISUAL:-}" ]; then
+        "${VISUAL}" "$1"
+    elif [ -n "${EDITOR:-}" ]; then
+        "${EDITOR}" "$1"
+    else
+        _cp_die "no \$VISUAL or \$EDITOR set; settings file is at: $1"
+        return 1
+    fi
+}
+
 _cp_validate_name() {
     _cp_validate_name_core "$1" profile || return 1
     case "$1" in
@@ -493,8 +535,9 @@ _cp_verify_checksum() {
     [ "$_cp_vc_expected" = "$_cp_vc_actual" ]
 }
 
-# Fetches, checksum-verifies, and atomically replaces claude-profile.sh (and
-# the shared VERSION file) from the latest GitHub release. Exit status 0 on
+# Fetches, checksum-verifies, and atomically replaces claude-profile.sh (plus
+# claude-profile.fish when installed, and the shared VERSION file) from the
+# latest GitHub release. Exit status 0 on
 # success, 1 on any failure — never leaves a partial install in place.
 #
 # NOTE: deliberately does NOT use `trap ... EXIT` for temp-dir cleanup.
@@ -569,6 +612,22 @@ _cp_do_update() {
         rm -rf "$_cp_upd_tmpdir"
         return 1
     fi
+    # The fish port shares this install dir and VERSION file, so refresh it
+    # too when installed; otherwise VERSION would overstate its release.
+    _cp_upd_fish=0
+    if [ -f "${_cp_upd_install}/claude-profile.fish" ]; then
+        _cp_upd_fish=1
+        if ! curl -fsSL --connect-timeout 10 --max-time 60 -o "${_cp_upd_tmpdir}/claude-profile.fish" "${_cp_upd_base}/claude-profile.fish" 2>/dev/null; then
+            _cp_die "update failed: could not download claude-profile.fish"
+            rm -rf "$_cp_upd_tmpdir"
+            return 1
+        fi
+        if ! _cp_verify_checksum "${_cp_upd_tmpdir}/claude-profile.fish" "${_cp_upd_tmpdir}/SHA256SUMS"; then
+            _cp_die "update failed: claude-profile.fish checksum mismatch"
+            rm -rf "$_cp_upd_tmpdir"
+            return 1
+        fi
+    fi
 
     _cp_upd_downloaded_version=$(cat "${_cp_upd_tmpdir}/VERSION")
     if [ "$_cp_upd_downloaded_version" != "$_cp_upd_latest" ]; then
@@ -579,6 +638,11 @@ _cp_do_update() {
 
     if ! mv -f "${_cp_upd_tmpdir}/claude-profile.sh" "${_cp_upd_install}/claude-profile.sh"; then
         _cp_die "update failed: could not replace claude-profile.sh"
+        rm -rf "$_cp_upd_tmpdir"
+        return 1
+    fi
+    if [ "$_cp_upd_fish" -eq 1 ] && ! mv -f "${_cp_upd_tmpdir}/claude-profile.fish" "${_cp_upd_install}/claude-profile.fish"; then
+        _cp_die "update failed: could not replace claude-profile.fish"
         rm -rf "$_cp_upd_tmpdir"
         return 1
     fi
@@ -675,7 +739,9 @@ _cp_write_update_cache() {
     mkdir -p "$_cp_wuc_dir" 2>/dev/null || { _cp_warn_cache_write_failure "$_cp_wuc_dir" "$1"; return 1; }
     _cp_wuc_file="${_cp_wuc_dir}/.update-check"
     _cp_wuc_tmp="${_cp_wuc_file}.tmp.$$"
-    if ! printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$_cp_wuc_tmp" 2>/dev/null; then
+    # Braces so 2>/dev/null is in place before the > redirection is tried;
+    # otherwise the shell prints its own "permission denied".
+    if ! { printf '%s\n%s\n%s\n' "$1" "$2" "$3" > "$_cp_wuc_tmp"; } 2>/dev/null; then
         rm -f "$_cp_wuc_tmp" 2>/dev/null
         _cp_warn_cache_write_failure "$_cp_wuc_dir" "$1"
         return 1
@@ -1125,37 +1191,11 @@ claude-profile() {
             fi
             if [ "$_cp_do_init" -eq 1 ]; then
                 _cp_settings="${_cp_dir}/settings.json"
-                cat > "$_cp_settings" <<'SETTINGSEOF'
-{
-  "env": {
-    "ANTHROPIC_API_KEY": "YOUR_API_KEY_HERE",
-    "ANTHROPIC_BASE_URL": "https://YOUR_ENDPOINT_HERE",
-    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "0"
-  },
-  "model": "claude-sonnet-4-6",
-  "advisorModel": "claude-opus-4-8",
-  "fallbackModel": ["claude-haiku-4-5"],
-  "effortLevel": "high",
-  "alwaysThinkingEnabled": false,
-  "permissions": {
-    "allow": [],
-    "deny": []
-  },
-  "autoMemoryEnabled": true,
-  "autoCompactEnabled": true,
-  "fileCheckpointingEnabled": true,
-  "cleanupPeriodDays": 30,
-  "language": "english",
-  "editorMode": "normal",
-  "preferredNotifChannel": "auto"
-}
-SETTINGSEOF
+                _cp_write_skeleton "$_cp_settings"
                 printf 'Config skeleton written to: %s\n' "$_cp_settings"
                 printf 'Tip: remove "ANTHROPIC_BASE_URL" if using the default Anthropic endpoint.\n'
-                if [ -n "${VISUAL:-}" ]; then
-                    "${VISUAL}" "$_cp_settings"
-                elif [ -n "${EDITOR:-}" ]; then
-                    "${EDITOR}" "$_cp_settings"
+                if [ -n "${VISUAL:-}" ] || [ -n "${EDITOR:-}" ]; then
+                    _cp_open_editor "$_cp_settings"
                 fi
             fi
             ;;
@@ -1309,6 +1349,151 @@ SETTINGSEOF
                     printf 'Cancelled.\n'
                     ;;
             esac
+            ;;
+
+        rename|mv)
+            shift
+            _cp_old="${1:-}"
+            _cp_new="${2:-}"
+            if [ -z "$_cp_old" ] || [ -z "$_cp_new" ]; then
+                _cp_die "usage: claude-profile rename <old> <new>"
+                return 1
+            fi
+            if [ -n "${3:-}" ]; then
+                _cp_die "unexpected argument: '$3'"
+                return 1
+            fi
+            _cp_validate_name "$_cp_old" || return 1
+            _cp_validate_name "$_cp_new" || return 1
+            _cp_old_dir="${_cp_data}/${_cp_old}"
+            _cp_new_dir="${_cp_data}/${_cp_new}"
+            if [ ! -d "$_cp_old_dir" ]; then
+                _cp_die "profile '${_cp_old}' does not exist"
+                return 1
+            fi
+            if [ -d "$_cp_new_dir" ]; then
+                _cp_die "profile '${_cp_new}' already exists"
+                return 1
+            fi
+            mv "$_cp_old_dir" "$_cp_new_dir" || return 1
+            printf 'Renamed profile: %s -> %s\n' "$_cp_old" "$_cp_new"
+            # Follow the rename through default and active pointers.
+            if [ -f "$_cp_default_file" ]; then
+                _cp_cur_default=$(cat "$_cp_default_file")
+                if [ "$_cp_cur_default" = "$_cp_old" ]; then
+                    printf '%s' "$_cp_new" > "$_cp_default_file"
+                    printf 'Updated default profile to: %s\n' "$_cp_new"
+                fi
+            fi
+            if [ "${CLAUDE_CONFIG_DIR:-}" = "$_cp_old_dir" ]; then
+                # Keep an auto-switched session auto-managed: the marker must
+                # track the new path or it would read as a manual setting.
+                if [ "${CLAUDE_PROFILE_AUTO_SET:-}" = "$_cp_old_dir" ]; then
+                    export CLAUDE_PROFILE_AUTO_SET="$_cp_new_dir"
+                fi
+                export CLAUDE_CONFIG_DIR="$_cp_new_dir"
+                printf 'Updated active profile to: %s\n' "$_cp_new"
+            fi
+            ;;
+
+        clone|copy|cp)
+            shift
+            _cp_src="${1:-}"
+            _cp_dst="${2:-}"
+            if [ -z "$_cp_src" ] || [ -z "$_cp_dst" ]; then
+                _cp_die "usage: claude-profile clone <source> <dest>"
+                return 1
+            fi
+            if [ -n "${3:-}" ]; then
+                _cp_die "unexpected argument: '$3'"
+                return 1
+            fi
+            _cp_validate_name "$_cp_src" || return 1
+            _cp_validate_name "$_cp_dst" || return 1
+            _cp_src_dir="${_cp_data}/${_cp_src}"
+            _cp_dst_dir="${_cp_data}/${_cp_dst}"
+            if [ ! -d "$_cp_src_dir" ]; then
+                _cp_die "profile '${_cp_src}' does not exist"
+                return 1
+            fi
+            if [ -d "$_cp_dst_dir" ]; then
+                _cp_die "profile '${_cp_dst}' already exists"
+                return 1
+            fi
+            cp -R "$_cp_src_dir" "$_cp_dst_dir" || return 1
+            printf 'Cloned profile: %s -> %s\n' "$_cp_src" "$_cp_dst"
+            printf 'Config directory: %s\n' "$_cp_dst_dir"
+            ;;
+
+        exec|run)
+            shift
+            _cp_name="${1:-}"
+            if [ -z "$_cp_name" ]; then
+                _cp_die "usage: claude-profile exec <name> [--] [claude args...]"
+                return 1
+            fi
+            shift
+            _cp_validate_name "$_cp_name" || return 1
+            _cp_dir="${_cp_data}/${_cp_name}"
+            if [ ! -d "$_cp_dir" ]; then
+                _cp_die "profile '${_cp_name}' does not exist. Create it with: claude-profile create ${_cp_name}"
+                return 1
+            fi
+            # Allow an optional -- separator before the forwarded claude args.
+            if [ "${1:-}" = "--" ]; then
+                shift
+            fi
+            # Run the real binary with the profile set for this one command only;
+            # the session environment is left untouched.
+            CLAUDE_CONFIG_DIR="$_cp_dir" command claude "$@"
+            ;;
+
+        show|cat)
+            shift
+            _cp_name="${1:-}"
+            if [ -z "$_cp_name" ]; then
+                if [ ! -f "$_cp_default_file" ]; then
+                    _cp_die "usage: claude-profile show <name> (no default profile set)"
+                    return 1
+                fi
+                _cp_name=$(cat "$_cp_default_file")
+            fi
+            _cp_validate_name "$_cp_name" || return 1
+            _cp_dir="${_cp_data}/${_cp_name}"
+            if [ ! -d "$_cp_dir" ]; then
+                _cp_die "profile '${_cp_name}' does not exist. Create it with: claude-profile create ${_cp_name}"
+                return 1
+            fi
+            _cp_settings="${_cp_dir}/settings.json"
+            if [ ! -f "$_cp_settings" ]; then
+                _cp_die "profile '${_cp_name}' has no settings.json. Create one with: claude-profile create --init ${_cp_name}"
+                return 1
+            fi
+            cat "$_cp_settings"
+            ;;
+
+        edit)
+            shift
+            _cp_name="${1:-}"
+            if [ -z "$_cp_name" ]; then
+                if [ ! -f "$_cp_default_file" ]; then
+                    _cp_die "usage: claude-profile edit <name> (no default profile set)"
+                    return 1
+                fi
+                _cp_name=$(cat "$_cp_default_file")
+            fi
+            _cp_validate_name "$_cp_name" || return 1
+            _cp_dir="${_cp_data}/${_cp_name}"
+            if [ ! -d "$_cp_dir" ]; then
+                _cp_die "profile '${_cp_name}' does not exist. Create it with: claude-profile create ${_cp_name}"
+                return 1
+            fi
+            _cp_settings="${_cp_dir}/settings.json"
+            if [ ! -f "$_cp_settings" ]; then
+                _cp_write_skeleton "$_cp_settings"
+                printf 'Created config skeleton: %s\n' "$_cp_settings"
+            fi
+            _cp_open_editor "$_cp_settings"
             ;;
 
         skills)
@@ -1485,14 +1670,13 @@ SETTINGSEOF
                     _cp_sk_file="${_cp_data}/${_cp_sp_name}/skills.conf"
                     _cp_sk_tmp="${_cp_sk_file}.tmp.$$"
                     : > "$_cp_sk_tmp" || { _cp_die "could not write skills.conf"; return 1; }
-                    _cp_sk_old_ifs="$IFS"
-                    IFS=','
-                    set -f
-                    # shellcheck disable=SC2086  # word splitting on commas is the point
-                    set -- $_cp_sk_list
-                    set +f
-                    IFS="$_cp_sk_old_ifs"
-                    for _cp_sk_name in "$@"; do
+                    # Split on commas with parameter expansion, not IFS word
+                    # splitting: zsh does not word-split unquoted variables,
+                    # so `set -- $list` would yield the whole list as one name.
+                    _cp_sk_rest="${_cp_sk_list},"
+                    while [ -n "$_cp_sk_rest" ]; do
+                        _cp_sk_name="${_cp_sk_rest%%,*}"
+                        _cp_sk_rest="${_cp_sk_rest#*,}"
                         [ -n "$_cp_sk_name" ] || continue
                         _cp_validate_skill_name "$_cp_sk_name" || { rm -f "$_cp_sk_tmp"; return 1; }
                         if [ ! -d "${_cp_sk_pool}/${_cp_sk_name}" ]; then
@@ -1635,6 +1819,11 @@ Commands:
     version                 Show the installed version
     update [--force]        Update to the latest release
     delete <name>           Delete a profile
+    rename <old> <new>      Rename a profile (follows default/active pointers)
+    clone <src> <dst>       Duplicate a profile, including its config
+    exec <name> [--] [args] Run claude with a profile once, without switching
+    show [name]             Print a profile's settings.json (default if omitted)
+    edit [name]             Open a profile's settings.json in $VISUAL/$EDITOR
     help, -h, --help        Show this help message
 
 The claude command automatically uses the default profile. Use
@@ -1654,7 +1843,6 @@ skill. Hand-made entries in <profile>/skills are never touched;
 'skills install' clones GitHub repos there as such entries.
 
 Examples:
-    claude-profile create work
     claude-profile create --init work
     claude-profile skills register humanize ~/skills/humanize
     claude-profile skills set humanize,optimize work
@@ -1662,6 +1850,8 @@ Examples:
     claude-profile default work
     claude-profile use work
     claude                          # runs with "work" profile
+    claude-profile exec personal -- --version
+    claude-profile clone work work-experiment
     claude-profile                  # shows active/default status
     claude-profile local work       # pin this directory tree to "work"
     claude-profile local --remove   # drop the directory-local profile
@@ -1722,3 +1912,82 @@ HELPEOF
             ;;
     esac
 }
+
+# --- Completions (bash / zsh) ---
+# Registered only on interactive shells that provide programmable completion.
+# Lists subcommands at the first argument and profile names for subcommands
+# that take one. Fish completions live in claude-profile.fish.
+
+_cp_list_profiles() {
+    _cp_comp_data=$(_cp_data_dir)
+    [ -d "$_cp_comp_data" ] || return 0
+    for _cp_comp_entry in "$_cp_comp_data"/*/; do
+        [ -d "$_cp_comp_entry" ] || continue
+        _cp_comp_name=$(basename "$_cp_comp_entry")
+        # The shared skill pool lives beside the profiles; it is not one.
+        if [ "$_cp_comp_name" = "skills" ]; then
+            continue
+        fi
+        printf '%s\n' "$_cp_comp_name"
+    done
+}
+
+# The function body uses bash arrays and compgen, which a strict POSIX
+# parser rejects, so it is defined via eval only where it can run.
+if [ -n "${BASH_VERSION:-}" ] || [ -n "${ZSH_VERSION:-}" ]; then
+    eval '
+_cp_complete() {
+    # shellcheck disable=SC2034  # COMPREPLY is consumed by the completion system
+    _cp_cmds="use create list ls default local auto which skills delete rename mv clone copy cp exec run show cat edit version update help"
+    if [ "${COMP_CWORD:-0}" -eq 1 ]; then
+        COMPREPLY=$(compgen -W "$_cp_cmds" -- "${COMP_WORDS[COMP_CWORD]}")
+        # shellcheck disable=SC2206
+        COMPREPLY=($COMPREPLY)
+        return 0
+    fi
+    case "${COMP_WORDS[1]}" in
+        use|default|which|delete|rename|mv|clone|copy|cp|exec|run|show|cat|edit)
+            # shellcheck disable=SC2207
+            COMPREPLY=($(compgen -W "$(_cp_list_profiles)" -- "${COMP_WORDS[COMP_CWORD]}"))
+            ;;
+        create)
+            # shellcheck disable=SC2207
+            COMPREPLY=($(compgen -W "--init" -- "${COMP_WORDS[COMP_CWORD]}"))
+            ;;
+        local)
+            # shellcheck disable=SC2207
+            COMPREPLY=($(compgen -W "--remove $(_cp_list_profiles)" -- "${COMP_WORDS[COMP_CWORD]}"))
+            ;;
+        auto)
+            # shellcheck disable=SC2207
+            COMPREPLY=($(compgen -W "on off status" -- "${COMP_WORDS[COMP_CWORD]}"))
+            ;;
+        skills)
+            if [ "${COMP_CWORD:-0}" -eq 2 ]; then
+                # shellcheck disable=SC2207
+                COMPREPLY=($(compgen -W "register unregister install add remove set reset sync" -- "${COMP_WORDS[COMP_CWORD]}"))
+            else
+                COMPREPLY=()
+            fi
+            ;;
+        update)
+            # shellcheck disable=SC2207
+            COMPREPLY=($(compgen -W "--force" -- "${COMP_WORDS[COMP_CWORD]}"))
+            ;;
+        *)
+            COMPREPLY=()
+            ;;
+    esac
+}
+    '
+fi
+
+if [ -n "${BASH_VERSION:-}" ]; then
+    # shellcheck disable=SC3044  # guarded: bash/zsh only
+    complete -F _cp_complete claude-profile 2>/dev/null
+elif [ -n "${ZSH_VERSION:-}" ]; then
+    # Enable bash-style completion in zsh, then register.
+    autoload -U +X bashcompinit 2>/dev/null && bashcompinit 2>/dev/null
+    # shellcheck disable=SC3044  # guarded: bash/zsh only
+    complete -F _cp_complete claude-profile 2>/dev/null
+fi

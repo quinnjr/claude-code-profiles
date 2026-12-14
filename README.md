@@ -42,7 +42,7 @@ claude -p "explain this code"
 |---------|-------------|
 | `claude-profile` | Show current profile status |
 | `claude-profile use <name>` | Switch to a profile for this session |
-| `claude-profile create <name>` | Create a new profile |
+| `claude-profile create [--init] <name>` | Create a new profile (`--init` writes a `settings.json` skeleton) |
 | `claude-profile list` | List all profiles |
 | `claude-profile default [name]` | Get or set the default profile |
 | `claude-profile local [name]` | Show, set, or `--remove` this directory's `.claude-profile` |
@@ -58,9 +58,27 @@ claude -p "explain this code"
 | `claude-profile skills sync [profile\|--all]` | Re-materialize skill links |
 | `claude-profile delete <name>` | Delete a profile (with confirmation) |
 | `claude-profile which [name]` | Show the config directory path |
+| `claude-profile rename <old> <new>` | Rename a profile (follows default/active pointers) |
+| `claude-profile clone <src> <dst>` | Duplicate a profile, including its config |
+| `claude-profile exec <name> [--] [args]` | Run `claude` with a profile once, without switching |
+| `claude-profile show [name]` | Print a profile's `settings.json` (default profile if omitted) |
+| `claude-profile edit [name]` | Open a profile's `settings.json` in `$VISUAL`/`$EDITOR` (Notepad on Windows when neither is set) |
 | `claude-profile version` | Show the installed version |
 | `claude-profile update [--force]` | Update to the latest release |
 | `claude-profile help` | Show help |
+
+Tab-completion of subcommands and profile names is available in bash, zsh, fish, and PowerShell.
+
+On cmd.exe, run `rename` with `call` (as with `use`) so a renamed active
+profile also updates the session's `CLAUDE_CONFIG_DIR`. `exec` is the
+one-step way to run `claude` with a profile there, since cmd has no
+`claude` wrapper.
+
+In PowerShell, PowerShell itself removes the first bare `--` from any
+command line, so that one acts as `exec`'s separator. A `--` meant for
+`claude` (as in `claude mcp add srv -- npx ...`) therefore needs the
+leading separator too, `claude-profile exec work -- mcp add srv -- npx ...`,
+or quoting as `'--'`.
 
 ## How It Works
 
@@ -129,7 +147,8 @@ Precedence and control:
   current directory.
 
 Hooking into directory changes is per-shell: zsh uses `chpwd`, bash uses
-`PROMPT_COMMAND`, and other POSIX shells get a `cd` wrapper. PowerShell 6+
+`PROMPT_COMMAND`, fish uses a `PWD` variable event (so `pushd`/`popd`/`prevd`
+are covered too), and other POSIX shells get a `cd` wrapper. PowerShell 6+
 uses `LocationChangedAction`; Windows PowerShell 5.1 hooks the `prompt`
 function.
 
@@ -244,10 +263,14 @@ claude-profile update
 
 This downloads the new script and the shared `VERSION` file from the
 matching GitHub Release (not the `main` branch), verifies their SHA-256
-checksums, and only replaces your installed files once both checks pass. It
-refuses to downgrade unless you pass `--force`. After updating, restart your
-shell (or `source ~/.bashrc` / `. $PROFILE`) to pick up the new version —
-cmd.exe re-reads the file on every `call`, so no restart is needed there.
+checksums, and only replaces your installed files once every check passes. It
+refuses to downgrade unless you pass `--force`. On Linux, macOS and WSL,
+`claude-profile.sh` and `claude-profile.fish` share one install directory and
+`VERSION` file, so updating from either shell refreshes both scripts. After
+updating, restart your shell (or `source ~/.bashrc` /
+`source ~/.config/fish/config.fish` / `. $PROFILE`) to pick up the new
+version — cmd.exe re-reads the file on every `call`, so no restart is needed
+there.
 
 To disable the passive check entirely, set:
 
@@ -281,8 +304,13 @@ leading `_` (or reload on demand the same way), or the snapshot will drop it.
 | Script | Platform | Shell |
 |--------|----------|-------|
 | `claude-profile.sh` | Linux, macOS, WSL, Git Bash / MSYS2 | bash, zsh (sourced) |
+| `claude-profile.fish` | Linux, macOS, WSL | fish (sourced) |
 | `claude-profile-init.ps1` | Windows, Linux, macOS | PowerShell 5.1+ / pwsh 6+ (dot-sourced) |
 | `claude-profile.cmd` | Windows | cmd.exe (use with `call` prefix) |
+
+### fish Support
+
+fish is not POSIX-compatible, so it cannot source `claude-profile.sh`. `claude-profile.fish` is a native fish port with the same commands and behavior (directory-local profiles, auto-switching, the skill pool, update checks) and the same on-disk layout, so profiles, `.claude-profile` files, skill pools and the update cache are shared with bash/zsh. The installer detects fish and sources the fish version from `config.fish` automatically. (Git Bash / MSYS2 path handling is bash/zsh-only; fish is not available on those platforms.)
 
 ### Git Bash / MSYS2 Support
 
@@ -308,6 +336,18 @@ curl -fsSL https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/c
 
 # Add to shell profile (.bashrc or .zshrc)
 echo '. "${XDG_DATA_HOME:-$HOME/.local/share}/claude-profile/claude-profile.sh"' >> ~/.bashrc
+```
+
+**fish:**
+
+```fish
+# Download
+mkdir -p "$HOME/.local/share/claude-profile"
+curl -fsSL https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/claude-profile.fish \
+  -o "$HOME/.local/share/claude-profile/claude-profile.fish"
+
+# Add to fish config
+echo 'source "$HOME/.local/share/claude-profile/claude-profile.fish"' >> ~/.config/fish/config.fish
 ```
 
 **Windows (PowerShell):**

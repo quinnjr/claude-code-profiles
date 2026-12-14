@@ -1,0 +1,4 @@
+# cmd.exe mis-resolves goto/call labels in LF-only batch files (it can
+# land on a label-like string mid-line), so the batch script is stored and
+# shipped with CRLF endings, byte for byte.
+*.cmd -text
