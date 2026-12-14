@@ -1301,7 +1301,14 @@ function claude-profile {
                     try {
                         Move-Item -LiteralPath $TmpDir -Destination $NewDir -ErrorAction Stop
                     } catch {
-                        Move-Item -LiteralPath $TmpDir -Destination $OldDir -ErrorAction SilentlyContinue
+                        $MoveError = $_.Exception.Message
+                        try {
+                            Move-Item -LiteralPath $TmpDir -Destination $OldDir -ErrorAction Stop
+                        } catch {
+                            # Leaving it under the hidden temporary name without
+                            # saying so would make the profile look lost.
+                            throw "$MoveError; could not move it back either: its data is now at '$TmpDir' -- rename that folder to '$Old' by hand"
+                        }
                         throw
                     }
                 } else {

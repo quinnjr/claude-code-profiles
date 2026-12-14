@@ -234,7 +234,7 @@ exit /b 1
 :: Usage: call :warn_cache_write_failure <epoch>
 :warn_cache_write_failure
 set "_wcf_now=%~1"
-set "_wcf_marker=%_CP_INSTALL_DIR%\.update-check-diag"
+set "_wcf_marker=!_CP_INSTALL_DIR!\.update-check-diag"
 set "_wcf_last=0"
 if exist "!_wcf_marker!" set /p _wcf_last=<"!_wcf_marker!"
 call :chars_ok _wcf_last "0123456789"
@@ -256,8 +256,8 @@ goto :eof
 :: detect persistent local cache I/O failures; on failure it also invokes
 :: the rate-limited diagnostic above itself, so callers don't need to.
 :write_update_cache
-if not exist "%_CP_INSTALL_DIR%" mkdir "%_CP_INSTALL_DIR%" >nul 2>&1
-set "_wuc_tmp=%_CP_UPDATE_CACHE%.tmp.%RANDOM%"
+if not exist "!_CP_INSTALL_DIR!" mkdir "!_CP_INSTALL_DIR!" >nul 2>&1
+set "_wuc_tmp=!_CP_UPDATE_CACHE!.tmp.%RANDOM%"
 (
     echo %~1
     echo %~2
@@ -282,7 +282,7 @@ if not "!_wuc_verify!"=="%~3" (
     call :warn_cache_write_failure "%~1"
     exit /b 1
 )
-move /y "!_wuc_tmp!" "%_CP_UPDATE_CACHE%" >nul 2>&1
+move /y "!_wuc_tmp!" "!_CP_UPDATE_CACHE!" >nul 2>&1
 if errorlevel 1 (
     del /f /q "!_wuc_tmp!" >nul 2>&1
     call :warn_cache_write_failure "%~1"
@@ -298,9 +298,9 @@ if errorlevel 1 goto :eof
 set "_cpu_ts=0"
 set "_cpu_ver=unknown"
 set "_cpu_notified=0"
-if exist "%_CP_UPDATE_CACHE%" (
+if exist "!_CP_UPDATE_CACHE!" (
     set "_cpu_line=0"
-    for /f "usebackq delims=" %%L in ("%_CP_UPDATE_CACHE%") do (
+    for /f "usebackq delims=" %%L in ("!_CP_UPDATE_CACHE!") do (
         set /a _cpu_line+=1
         if "!_cpu_line!"=="1" set "_cpu_ts=%%L"
         if "!_cpu_line!"=="2" set "_cpu_ver=%%L"
@@ -312,8 +312,8 @@ call :get_epoch
 set /a _cpu_elapsed=_cp_epoch-_cpu_ts
 
 if !_cpu_elapsed! geq !_CP_UPDATE_INTERVAL! (
-    set "_cpu_resp_file=%TEMP%\cp-release-%RANDOM%.json"
-    curl -fsSL --connect-timeout 3 --max-time 3 -o "!_cpu_resp_file!" "%_CP_REPO_API%/releases/latest" >nul 2>&1
+    set "_cpu_resp_file=!TEMP!\cp-release-%RANDOM%.json"
+    curl -fsSL --connect-timeout 3 --max-time 3 -o "!_cpu_resp_file!" "!_CP_REPO_API!/releases/latest" >nul 2>&1
     set "_cpu_new_ver=!_cpu_ver!"
     if exist "!_cpu_resp_file!" (
         set "_cpu_tagline="
@@ -335,7 +335,7 @@ if !_cpu_elapsed! geq !_CP_UPDATE_INTERVAL! (
 
 if "!_cpu_notified!"=="0" if not "!_cpu_ver!"=="unknown" (
     set "_cpu_installed=unknown"
-    if exist "%_CP_VERSION_FILE%" set /p _cpu_installed=<"%_CP_VERSION_FILE%"
+    if exist "!_CP_VERSION_FILE!" set /p _cpu_installed=<"!_CP_VERSION_FILE!"
     if "!_cpu_installed!"=="" set "_cpu_installed=unknown"
     if not "!_cpu_installed!"=="unknown" (
         call :is_semver _cpu_installed
@@ -571,8 +571,8 @@ goto :eof
 :pool_skills
 set "_pl_list= "
 set "_pl_count=0"
-if not exist "%DATA_DIR%\skills\" goto :eof
-for /d %%d in ("%DATA_DIR%\skills\*") do (
+if not exist "!DATA_DIR!\skills\" goto :eof
+for /d %%d in ("!DATA_DIR!\skills\*") do (
     set "_pl_list=!_pl_list!%%~nxd "
     set /a _pl_count+=1
 )
@@ -606,24 +606,24 @@ if defined _sp_arg (
 )
 if defined CLAUDE_CONFIG_DIR (
     for %%p in ("!CLAUDE_CONFIG_DIR!") do set "_sp_cand=%%~nxp"
-    if /i "!CLAUDE_CONFIG_DIR!"=="%DATA_DIR%\!_sp_cand!" (
+    if /i "!CLAUDE_CONFIG_DIR!"=="!DATA_DIR!\!_sp_cand!" (
         set "_sp_name=!_sp_cand!"
         goto :skills_profile_check
     )
     echo claude-profile: active CLAUDE_CONFIG_DIR is not a managed profile; pass a profile name >&2
     exit /b 1
 )
-if not exist "%DEFAULT_FILE%" (
+if not exist "!DEFAULT_FILE!" (
     echo claude-profile: no profile specified and no default profile set >&2
     exit /b 1
 )
-set /p _sp_name=<"%DEFAULT_FILE%"
+set /p _sp_name=<"!DEFAULT_FILE!"
 if "!_sp_name!"=="" (
     echo claude-profile: no profile specified and no default profile set >&2
     exit /b 1
 )
 :skills_profile_check
-if not exist "%DATA_DIR%\!_sp_name!\" (
+if not exist "!DATA_DIR!\!_sp_name!\" (
     echo claude-profile: profile '!_sp_name!' does not exist >&2
     exit /b 1
 )
@@ -634,9 +634,9 @@ exit /b 0
 :: name was reserved). Without this, pool operations would enumerate its
 :: internals as skills and link them into every profile.
 :pool_guard
-if not exist "%DATA_DIR%\skills\" exit /b 0
-if exist "%DATA_DIR%\skills\settings.json" goto :pool_guard_fail
-if exist "%DATA_DIR%\skills\.credentials.json" goto :pool_guard_fail
+if not exist "!DATA_DIR!\skills\" exit /b 0
+if exist "!DATA_DIR!\skills\settings.json" goto :pool_guard_fail
+if exist "!DATA_DIR!\skills\.credentials.json" goto :pool_guard_fail
 exit /b 0
 :pool_guard_fail
 echo claude-profile: !DATA_DIR!\skills looks like a Claude Code profile, not a skill pool ^(the name 'skills' is now reserved^). Move that profile aside before using skill pools. >&2
@@ -647,8 +647,8 @@ exit /b 1
 :sync_profile
 call :pool_guard
 if errorlevel 1 exit /b 1
-set "_sy_pool=%DATA_DIR%\skills"
-set "_sy_pdir=%DATA_DIR%\%~1"
+set "_sy_pool=!DATA_DIR!\skills"
+set "_sy_pdir=!DATA_DIR!\%~1"
 set "_sy_sdir=!_sy_pdir!\skills"
 :: A manifest that exists but can't be read must abort, not silently
 :: become "select nothing" and strip the profile's managed links.
@@ -709,7 +709,7 @@ exit /b 0
 :: it empty when none is found.
 :find_dotfile
 set "_fd_result="
-set "_fd_dir=%CD%"
+set "_fd_dir=!CD!"
 :find_dotfile_loop
 if exist "!_fd_dir!\.claude-profile" (
     set "_fd_result=!_fd_dir!\.claude-profile"
@@ -767,7 +767,7 @@ if errorlevel 1 (
     echo claude-profile: ignoring !_dl_file!: invalid profile name '!_rd_name!' >&2
     goto :eof
 )
-if not exist "%DATA_DIR%\!_rd_name!\" (
+if not exist "!DATA_DIR!\!_rd_name!\" (
     echo claude-profile: ignoring !_dl_file!: profile '!_rd_name!' does not exist >&2
     goto :eof
 )
@@ -792,12 +792,12 @@ if not "!_a2!"=="" (
 set "_vn_name=!_a1!"
 call :validate_name
 if errorlevel 1 exit /b 1
-if not exist "%DATA_DIR%\!_a1!\" (
+if not exist "!DATA_DIR!\!_a1!\" (
     echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
 )
->"%CD%\.claude-profile" echo(!_a1!
-if not exist "%CD%\.claude-profile" (
+>"!CD!\.claude-profile" echo(!_a1!
+if not exist "!CD!\.claude-profile" (
     echo claude-profile: could not write !CD!\.claude-profile >&2
     exit /b 1
 )
@@ -820,12 +820,12 @@ if defined _dl_name (
 exit /b 0
 
 :cmd_local_remove
-if not exist "%CD%\.claude-profile" (
+if not exist "!CD!\.claude-profile" (
     echo claude-profile: no .claude-profile in the current directory >&2
     exit /b 1
 )
-del /f /q "%CD%\.claude-profile" >nul 2>&1
-if exist "%CD%\.claude-profile" (
+del /f /q "!CD!\.claude-profile" >nul 2>&1
+if exist "!CD!\.claude-profile" (
     echo claude-profile: could not remove !CD!\.claude-profile >&2
     exit /b 1
 )
@@ -868,7 +868,7 @@ set "_vn_name=!_cc_name!"
 call :validate_name
 if errorlevel 1 exit /b 1
 
-set "_cc_dir=%DATA_DIR%\!_cc_name!"
+set "_cc_dir=!DATA_DIR!\!_cc_name!"
 if exist "!_cc_dir!\" (
     echo claude-profile: profile '!_cc_name!' already exists >&2
     exit /b 1
@@ -878,8 +878,8 @@ echo Created profile: !_cc_name!
 echo Config directory: !_cc_dir!
 :: A new profile has no manifest, so this links every pool skill (the
 :: backward-compatible "all" default). No pool: no-op.
-set "_sk_pool=%DATA_DIR%\skills"
-if exist "%DATA_DIR%\skills\" call :sync_profile "!_cc_name!"
+set "_sk_pool=!DATA_DIR!\skills"
+if exist "!DATA_DIR!\skills\" call :sync_profile "!_cc_name!"
 if "!_cc_init!"=="0" exit /b 0
 set "_cc_settings=!_cc_dir!\settings.json"
 call :write_skeleton "!_cc_settings!"
@@ -1012,8 +1012,8 @@ if errorlevel 1 exit /b 1
 set "_vn_name=!_rn_new!"
 call :validate_name
 if errorlevel 1 exit /b 1
-set "_rn_old_dir=%DATA_DIR%\!_rn_old!"
-set "_rn_new_dir=%DATA_DIR%\!_rn_new!"
+set "_rn_old_dir=!DATA_DIR!\!_rn_old!"
+set "_rn_new_dir=!DATA_DIR!\!_rn_new!"
 if not exist "!_rn_old_dir!\" (
     echo claude-profile: profile '!_rn_old!' does not exist >&2
     exit /b 1
@@ -1045,6 +1045,7 @@ if "!_rn_caseonly!"=="1" (
     if errorlevel 1 (
         rem Put it back rather than strand it under the temporary name.
         move "!_rn_tmp_dir!" "!_rn_old_dir!" >nul 2>&1
+        if errorlevel 1 goto :cmd_rename_stranded
         goto :cmd_rename_failed
     )
 ) else (
@@ -1053,16 +1054,16 @@ if "!_rn_caseonly!"=="1" (
 )
 :: `if exist` is case-insensitive, so confirm the exact new name is listed.
 set "_rn_ok=0"
-for /f "delims=" %%d in ('dir /b /ad "%DATA_DIR%" 2^>nul') do (
+for /f "delims=" %%d in ('dir /b /ad "!DATA_DIR!" 2^>nul') do (
     if "%%d"=="!_rn_new!" set "_rn_ok=1"
 )
 if "!_rn_ok!"=="0" goto :cmd_rename_failed
 echo Renamed profile: !_rn_old! -^> !_rn_new!
 :: Follow the rename through the default and active pointers.
 set "_rn_cur="
-if exist "%DEFAULT_FILE%" set /p _rn_cur=<"%DEFAULT_FILE%"
+if exist "!DEFAULT_FILE!" set /p _rn_cur=<"!DEFAULT_FILE!"
 if /i "!_rn_cur!"=="!_rn_old!" (
-    <nul set /p "=!_rn_new!" >"%DEFAULT_FILE%"
+    <nul set /p "=!_rn_new!" >"!DEFAULT_FILE!"
     echo Updated default profile to: !_rn_new!
 )
 if not defined CLAUDE_CONFIG_DIR exit /b 0
@@ -1072,6 +1073,10 @@ echo Updated active profile to: !_rn_new!
 endlocal & set "CLAUDE_CONFIG_DIR=%_rn_new_dir%"
 exit /b 0
 
+
+:cmd_rename_stranded
+echo claude-profile: could not rename profile '!_rn_old!', and could not move it back: its data is now at !_rn_tmp_dir! -- rename that folder to '!_rn_old!' by hand >&2
+exit /b 1
 :cmd_rename_failed
 echo claude-profile: could not rename profile '!_rn_old!' >&2
 exit /b 1
@@ -1095,8 +1100,8 @@ if errorlevel 1 exit /b 1
 set "_vn_name=!_cn_dst!"
 call :validate_name
 if errorlevel 1 exit /b 1
-set "_cn_src_dir=%DATA_DIR%\!_cn_src!"
-set "_cn_dst_dir=%DATA_DIR%\!_cn_dst!"
+set "_cn_src_dir=!DATA_DIR!\!_cn_src!"
+set "_cn_dst_dir=!DATA_DIR!\!_cn_dst!"
 if not exist "!_cn_src_dir!\" (
     echo claude-profile: profile '!_cn_src!' does not exist >&2
     exit /b 1
@@ -1132,7 +1137,7 @@ if not defined _a1 (
 set "_vn_name=!_a1!"
 call :validate_name
 if errorlevel 1 exit /b 1
-set "_ex_dir=%DATA_DIR%\!_a1!"
+set "_ex_dir=!DATA_DIR!\!_a1!"
 if not exist "!_ex_dir!\" (
     echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
@@ -1249,7 +1254,7 @@ set "_sh_verb=edit"
 
 :cmd_show_resolve
 set "_sh_name=!_a1!"
-if not defined _sh_name if exist "%DEFAULT_FILE%" set /p _sh_name=<"%DEFAULT_FILE%"
+if not defined _sh_name if exist "!DEFAULT_FILE!" set /p _sh_name=<"!DEFAULT_FILE!"
 if not defined _sh_name (
     echo claude-profile: usage: claude-profile !_sh_verb! ^<name^> ^(no default profile set^) >&2
     exit /b 1
@@ -1257,7 +1262,7 @@ if not defined _sh_name (
 set "_vn_name=!_sh_name!"
 call :validate_name
 if errorlevel 1 exit /b 1
-set "_sh_dir=%DATA_DIR%\!_sh_name!"
+set "_sh_dir=!DATA_DIR!\!_sh_name!"
 if not exist "!_sh_dir!\" (
     echo claude-profile: profile '!_sh_name!' does not exist. Create it with: claude-profile create !_sh_name! >&2
     exit /b 1
@@ -1280,14 +1285,14 @@ call :open_editor "!_sh_settings!"
 exit /b !errorlevel!
 
 :cmd_list
-if not exist "%DATA_DIR%\" (
+if not exist "!DATA_DIR!\" (
     echo No profiles found. Create one with: claude-profile create ^<name^>
     exit /b 0
 )
 
 set "_cl_default="
-if exist "%DEFAULT_FILE%" (
-    set /p _cl_default=<"%DEFAULT_FILE%"
+if exist "!DEFAULT_FILE!" (
+    set /p _cl_default=<"!DEFAULT_FILE!"
 )
 
 :: Active profile = CLAUDE_CONFIG_DIR when it is a direct child of DATA_DIR
@@ -1295,13 +1300,13 @@ if exist "%DEFAULT_FILE%" (
 set "_cl_active="
 if defined CLAUDE_CONFIG_DIR (
     for %%a in ("!CLAUDE_CONFIG_DIR!") do (
-        if /i "%%~dpa"=="%DATA_DIR%\" set "_cl_active=%%~nxa"
+        if /i "%%~dpa"=="!DATA_DIR!\" set "_cl_active=%%~nxa"
     )
 )
 
 call :pool_skills
 set "_cl_found=0"
-for /d %%d in ("%DATA_DIR%\*") do (
+for /d %%d in ("!DATA_DIR!\*") do (
     if /i not "%%~nxd"=="skills" (
         set "_cl_found=1"
         set "_cl_name=%%~nxd"
@@ -1329,8 +1334,8 @@ exit /b 0
 
 :cmd_default
 if "!_a1!"=="" (
-    if exist "%DEFAULT_FILE%" (
-        type "%DEFAULT_FILE%"
+    if exist "!DEFAULT_FILE!" (
+        type "!DEFAULT_FILE!"
         echo.
         exit /b 0
     ) else (
@@ -1343,20 +1348,20 @@ set "_vn_name=!_a1!"
 call :validate_name
 if errorlevel 1 exit /b 1
 
-set "_cd_dir=%DATA_DIR%\!_a1!"
+set "_cd_dir=!DATA_DIR!\!_a1!"
 if not exist "%_cd_dir%\" (
     echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
 )
-if not exist "%DATA_DIR%\" mkdir "%DATA_DIR%"
+if not exist "!DATA_DIR!\" mkdir "!DATA_DIR!"
 :: Write profile name without trailing newline (cmd echo always adds one, but set /p reads the first line)
-<nul set /p "=!_a1!" >"%DEFAULT_FILE%"
+<nul set /p "=!_a1!" >"!DEFAULT_FILE!"
 echo Default profile set to: !_a1!
 exit /b 0
 
 :cmd_version
 set "_cv_installed=unknown"
-if exist "%_CP_VERSION_FILE%" set /p _cv_installed=<"%_CP_VERSION_FILE%"
+if exist "!_CP_VERSION_FILE!" set /p _cv_installed=<"!_CP_VERSION_FILE!"
 if "!_cv_installed!"=="" set "_cv_installed=unknown"
 echo !_cv_installed!
 exit /b 0
@@ -1396,8 +1401,8 @@ if errorlevel 1 (
     exit /b 1
 )
 
-set "_cu_resp=%TEMP%\cp-update-release-%RANDOM%.json"
-curl -fsSL --connect-timeout 10 --max-time 30 -o "!_cu_resp!" "%_CP_REPO_API%/releases/latest" >nul 2>&1
+set "_cu_resp=!TEMP!\cp-update-release-%RANDOM%.json"
+curl -fsSL --connect-timeout 10 --max-time 30 -o "!_cu_resp!" "!_CP_REPO_API!/releases/latest" >nul 2>&1
 if not exist "!_cu_resp!" (
     echo claude-profile: update failed: could not reach GitHub >&2
     exit /b 1
@@ -1418,7 +1423,7 @@ set "_cu_latest=!_cp_tag_version!"
 set "_cu_tag=v!_cu_latest!"
 
 set "_cu_installed=unknown"
-if exist "%_CP_VERSION_FILE%" set /p _cu_installed=<"%_CP_VERSION_FILE%"
+if exist "!_CP_VERSION_FILE!" set /p _cu_installed=<"!_CP_VERSION_FILE!"
 if "!_cu_installed!"=="" set "_cu_installed=unknown"
 :: Proactive fix (learned from Task 7's cp_update_check fix, commit 0d89002):
 :: validate the locally-installed VERSION file's content is a real X.Y.Z
@@ -1443,15 +1448,15 @@ if "!_cu_force!"=="0" if not "!_cu_installed!"=="unknown" (
 :: INSIDE it (not under %TEMP%), so the later `move` calls are guaranteed
 :: same-volume, atomic renames rather than a possible cross-volume
 :: copy+delete.
-if not exist "%_CP_INSTALL_DIR%" mkdir "%_CP_INSTALL_DIR%" >nul 2>&1
-set "_cu_tmpdir=%_CP_INSTALL_DIR%\.update-%RANDOM%"
+if not exist "!_CP_INSTALL_DIR!" mkdir "!_CP_INSTALL_DIR!" >nul 2>&1
+set "_cu_tmpdir=!_CP_INSTALL_DIR!\.update-%RANDOM%"
 mkdir "!_cu_tmpdir!" >nul 2>&1
 if not exist "!_cu_tmpdir!\" (
     echo claude-profile: update failed: could not create temp directory >&2
     exit /b 1
 )
 
-set "_cu_asset_base=%_CP_ASSET_BASE%/!_cu_tag!"
+set "_cu_asset_base=!_CP_ASSET_BASE!/!_cu_tag!"
 curl -fsSL --connect-timeout 10 --max-time 30 -o "!_cu_tmpdir!\SHA256SUMS" "!_cu_asset_base!/SHA256SUMS" >nul 2>&1
 curl -fsSL --connect-timeout 10 --max-time 30 -o "!_cu_tmpdir!\VERSION" "!_cu_asset_base!/VERSION" >nul 2>&1
 curl -fsSL --connect-timeout 10 --max-time 60 -o "!_cu_tmpdir!\claude-profile.cmd" "!_cu_asset_base!/claude-profile.cmd" >nul 2>&1
@@ -1497,12 +1502,12 @@ if "!_cu_installed!"=="unknown" set "_cu_installed_display=unknown"
 :: re-reads the batch file by byte offset after every line, so the lines
 :: after the move would be read from the new file at a stale offset.
 (
-    move /y "!_cu_tmpdir!\claude-profile.cmd" "%_CP_INSTALL_DIR%\claude-profile.cmd" >nul 2>&1
+    move /y "!_cu_tmpdir!\claude-profile.cmd" "!_CP_INSTALL_DIR!\claude-profile.cmd" >nul 2>&1
     if errorlevel 1 (
         echo claude-profile: update failed: could not replace claude-profile.cmd >&2
         goto :update_fail_cleanup
     )
-    move /y "!_cu_tmpdir!\VERSION" "%_CP_VERSION_FILE%" >nul 2>&1
+    move /y "!_cu_tmpdir!\VERSION" "!_CP_VERSION_FILE!" >nul 2>&1
     if errorlevel 1 (
         echo claude-profile: update failed: could not replace VERSION >&2
         rd /s /q "!_cu_tmpdir!" >nul 2>&1
@@ -1527,17 +1532,17 @@ if not "!_rp_name!"=="" (
     if errorlevel 1 exit /b 1
 )
 if "!_rp_name!"=="" (
-    if not exist "%DEFAULT_FILE%" (
+    if not exist "!DEFAULT_FILE!" (
         echo claude-profile: no default profile set. Use: claude-profile default ^<name^> >&2
         exit /b 1
     )
-    set /p _rp_name=<"%DEFAULT_FILE%"
+    set /p _rp_name=<"!DEFAULT_FILE!"
     if "!_rp_name!"=="" (
         echo claude-profile: default profile file is empty. Set one with: claude-profile default ^<name^> >&2
         exit /b 1
     )
 )
-set "_rp_dir=%DATA_DIR%\!_rp_name!"
+set "_rp_dir=!DATA_DIR!\!_rp_name!"
 if not exist "!_rp_dir!\" (
     echo claude-profile: profile '!_rp_name!' does not exist. Create it with: claude-profile create !_rp_name! >&2
     exit /b 1
@@ -1583,7 +1588,7 @@ set "_vn_name=!_cdel_name!"
 call :validate_name
 if errorlevel 1 exit /b 1
 
-set "_cdel_dir=%DATA_DIR%\!_cdel_name!"
+set "_cdel_dir=!DATA_DIR!\!_cdel_name!"
 if not exist "!_cdel_dir!\" (
     echo claude-profile: profile '!_cdel_name!' does not exist >&2
     exit /b 1
@@ -1600,17 +1605,17 @@ exit /b 0
 rmdir /s /q "!_cdel_dir!"
 echo Deleted profile: !_cdel_name!
 
-if exist "%DEFAULT_FILE%" (
-    set /p _cdel_current=<"%DEFAULT_FILE%"
+if exist "!DEFAULT_FILE!" (
+    set /p _cdel_current=<"!DEFAULT_FILE!"
     if "!_cdel_current!"=="!_cdel_name!" (
-        del /f "%DEFAULT_FILE%" >nul 2>&1
+        del /f "!DEFAULT_FILE!" >nul 2>&1
         echo Cleared default profile (was "!_cdel_name!"^)
     )
 )
 exit /b 0
 
 :cmd_skills
-set "_sk_pool=%DATA_DIR%\skills"
+set "_sk_pool=!DATA_DIR!\skills"
 call :pool_guard
 if errorlevel 1 exit /b 1
 if "!_a1!"=="" goto :cmd_skills_list
@@ -1730,7 +1735,7 @@ if "!_sk_islink!"=="1" (
     echo claude-profile: skill '!_sk_name!' is not registered >&2
     exit /b 1
 )
-for /d %%d in ("%DATA_DIR%\*") do (
+for /d %%d in ("!DATA_DIR!\*") do (
     if /i not "%%~nxd"=="skills" if exist "%%d\skills.conf" (
         call :read_manifest "%%d\skills.conf"
         call :warn_manifest_reference "%%~nxd"
@@ -1791,7 +1796,7 @@ where git >nul 2>&1 || (
     echo claude-profile: git is required for 'skills install' >&2
     exit /b 1
 )
-set "_si_sdir=%DATA_DIR%\!_sp_name!\skills"
+set "_si_sdir=!DATA_DIR!\!_sp_name!\skills"
 set "_si_dst=!_si_sdir!\!_si_repo!"
 :: Non-interactive git: no terminal prompt and no Git Credential Manager
 :: window, so a missing or private repo fails instead of blocking.
@@ -1871,7 +1876,7 @@ if errorlevel 1 exit /b 1
 set "_sp_arg=!_a3!"
 call :skills_profile
 if errorlevel 1 exit /b 1
-set "_sk_pdir=%DATA_DIR%\!_sp_name!"
+set "_sk_pdir=!DATA_DIR!\!_sp_name!"
 set "_sk_manifest=!_sk_pdir!\skills.conf"
 if /i "!_sk_op!"=="add" if not exist "!_sk_pool!\!_a2!\" (
     echo claude-profile: skill '!_a2!' is not in the pool. Register it with: claude-profile skills register !_a2! ^<path^> >&2
@@ -1921,7 +1926,7 @@ if errorlevel 1 (
     echo claude-profile: invalid skill list '!_sk_listarg!': use comma-separated names ^(letters, digits, hyphens, underscores^) >&2
     exit /b 1
 )
-set "_sk_manifest=%DATA_DIR%\!_sp_name!\skills.conf"
+set "_sk_manifest=!DATA_DIR!\!_sp_name!\skills.conf"
 set "_sk_tmp=!_sk_manifest!.tmp.%RANDOM%"
 set "_sk_bad=0"
 >"!_sk_tmp!" type nul
@@ -1956,7 +1961,7 @@ if not "!_a3!"=="" (
 set "_sp_arg=!_a2!"
 call :skills_profile
 if errorlevel 1 exit /b 1
-del /f /q "%DATA_DIR%\!_sp_name!\skills.conf" >nul 2>&1
+del /f /q "!DATA_DIR!\!_sp_name!\skills.conf" >nul 2>&1
 call :sync_profile "!_sp_name!"
 if errorlevel 1 exit /b 1
 echo Profile '!_sp_name!' reset to all pool skills
@@ -1968,7 +1973,7 @@ if not "!_a3!"=="" (
     exit /b 1
 )
 if /i "!_a2!"=="--all" (
-    for /d %%d in ("%DATA_DIR%\*") do (
+    for /d %%d in ("!DATA_DIR!\*") do (
         if /i not "%%~nxd"=="skills" (
             call :sync_profile "%%~nxd"
             echo Synced profile '%%~nxd'
@@ -1992,7 +1997,7 @@ if not exist "!_sk_pool!\" (
 set "_sp_arg="
 call :skills_profile
 if errorlevel 1 exit /b 1
-set "_sk_pdir=%DATA_DIR%\!_sp_name!"
+set "_sk_pdir=!DATA_DIR!\!_sp_name!"
 if exist "!_sk_pdir!\skills.conf" (
     echo Profile '!_sp_name!': skills.conf present ^(filtered^)
 ) else (
@@ -2027,11 +2032,11 @@ call :resolve_dotfile_profile
 if defined _dl_name goto :launch_dotfile
 
 :: Resolve default profile
-if not exist "%DEFAULT_FILE%" (
+if not exist "!DEFAULT_FILE!" (
     echo claude-profile: no default profile set. Use: claude-profile default ^<name^> >&2
     exit /b 1
 )
-set /p _rp_name=<"%DEFAULT_FILE%"
+set /p _rp_name=<"!DEFAULT_FILE!"
 if "!_rp_name!"=="" (
     echo claude-profile: default profile file is empty. Set one with: claude-profile default ^<name^> >&2
     exit /b 1
