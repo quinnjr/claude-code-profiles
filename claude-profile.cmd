@@ -39,15 +39,15 @@ call :cp_update_check
 :: mangled by delayed expansion. Instead %* is captured once WITHOUT a parse
 :: pass (jeb's technique: with echo on, cmd echoes a REM line verbatim, after
 :: %-expansion but before any special-character handling), read back with
-:: set /p (which never expands), and split by :split_args the way cmd splits
+:: set /p (which never expands; both run under code page 65001 so text the
+:: console code page cannot represent survives), and split by :split_args
+:: the way cmd splits
 :: batch parameters. Commands then use only !_aN! (delayed expansion happens
 :: after parsing, so the text can never close a block or start a command).
-set "_cp_try=0"
-:cp_args_mktemp
-set /a _cp_try+=1
-if !_cp_try! gtr 100 goto :cp_args_failed
-set "_cp_argdir=!TEMP!\cp-args-!RANDOM!!RANDOM!-!_cp_try!"
-mkdir "!_cp_argdir!" >nul 2>&1 || goto :cp_args_mktemp
+call :make_tempdir
+if errorlevel 1 exit /b 1
+set "_cp_argdir=!_mt_dir!"
+call :utf8_on
 :: The REM runs in a FOR body so that echo on prints it; the variable is
 :: '#' with the value percent-hash, so FOR substitution over the captured
 :: text is the identity (see the same capture in :cmd_exec).
@@ -62,15 +62,17 @@ endlocal
 set "_cp_raw="
 "!SystemRoot!\System32\findstr.exe" /b /c:"rem # " "!_cp_argdir!\raw.txt" > "!_cp_argdir!\line.txt" 2>nul
 if exist "!_cp_argdir!\line.txt" set /p _cp_raw=<"!_cp_argdir!\line.txt"
+call :utf8_off
 rmdir /s /q "!_cp_argdir!" >nul 2>&1
-if not defined _cp_raw goto :cp_args_failed
+if not defined _cp_raw (
+    echo claude-profile: could not read the command-line arguments >&2
+    exit /b 1
+)
+set "_sc_s=!_cp_raw!"
+call :strip_capture
+set "_sa_in=!_sc_s!"
 call :split_args
 set "_a0=!_cp_arg0!"
-goto :cp_args_done
-:cp_args_failed
-echo claude-profile: could not read the command-line arguments >&2
-exit /b 1
-:cp_args_done
 :: No arguments: launch with default profile
 if not defined _a0 goto :cmd_launch_default
 
@@ -110,22 +112,76 @@ if "!_a0:~0,1!"=="-" (
 echo claude-profile: unknown command '!_a0!'. Run 'claude-profile help' for usage. >&2
 exit /b 1
 
-:: split_args -- splits _cp_raw ("rem # <args>#" as echoed) into _cp_arg0..
+:: strip_capture -- _sc_s holds an echoed capture line "rem <marker> #<args>#"
+:: (possibly with trailing spaces); leaves just <args>.
+:strip_capture
+set "_sc_s=!_sc_s:*#=!"
+:strip_capture_rtrim
+if not defined _sc_s exit /b 0
+if "!_sc_s:~-1!"==" " (
+    set "_sc_s=!_sc_s:~0,-1!"
+    goto :strip_capture_rtrim
+)
+if "!_sc_s:~-1!"=="#" set "_sc_s=!_sc_s:~0,-1!"
+exit /b 0
+
+:: make_tempdir -> _mt_dir, a new private directory (mkdir fails if the name
+:: exists, so concurrent runs seeded alike by %RANDOM% never share one).
+:: Tries TEMP, then TMP, the install directory and LOCALAPPDATA, so an
+:: unusable TEMP does not stop every command.
+:make_tempdir
+set "_mt_dir="
+set "_mt_try=0"
+:make_tempdir_next
+set /a _mt_try+=1
+if !_mt_try! gtr 40 (
+    echo claude-profile: could not create a temporary directory ^(TEMP, TMP and LOCALAPPDATA are unusable^) >&2
+    exit /b 1
+)
+set "_mt_base="
+set /a "_mt_i=(_mt_try-1)/10"
+if !_mt_i!==0 set "_mt_base=!TEMP!"
+if !_mt_i!==1 set "_mt_base=!TMP!"
+if !_mt_i!==2 set "_mt_base=!LOCALAPPDATA!\claude-profile"
+if !_mt_i!==3 set "_mt_base=!LOCALAPPDATA!"
+if not defined _mt_base goto :make_tempdir_next
+if not exist "!_mt_base!\" goto :make_tempdir_next
+set "_mt_dir=!_mt_base!\cp-tmp-!RANDOM!!RANDOM!-!_mt_try!"
+mkdir "!_mt_dir!" >nul 2>&1 && exit /b 0
+set "_mt_dir="
+goto :make_tempdir_next
+
+:: utf8_on / utf8_off -- switch the console to code page 65001 around an
+:: argument capture and back: echo writes the captured line, and set /p or
+:: for /f read it, in the current code page, so anything the OEM code page
+:: cannot represent would come back as '?'. No-ops when chcp is unusable or
+:: the code page is already 65001. Uses only percent expansion, as utf8_off
+:: also runs where delayed expansion is off.
+:utf8_on
+set "_cp_oldcp="
+for /f "tokens=2 delims=:." %%c in ('"%SystemRoot%\System32\chcp.com"') do set /a "_cp_oldcp=%%c" 2>nul
+if not defined _cp_oldcp exit /b 0
+if "%_cp_oldcp%"=="65001" (
+    set "_cp_oldcp="
+    exit /b 0
+)
+"%SystemRoot%\System32\chcp.com" 65001 >nul
+exit /b 0
+:utf8_off
+if defined _cp_oldcp "%SystemRoot%\System32\chcp.com" %_cp_oldcp% >nul
+set "_cp_oldcp="
+exit /b 0
+
+:: split_args -- splits _sa_in (the captured argument text) into _cp_arg0..
 :: _cp_arg5 the way cmd splits batch parameters: separators are space, tab,
 :: ',', ';' and '=' outside double quotes, and surrounding quotes are
 :: removed as %~N would. For exec/run only the command word and profile
 :: name are needed (the rest is forwarded from exec's own capture), so it
 :: stops there instead of walking a long prompt one character at a time.
+:: _sa_s is left holding the raw text after the last token taken.
 :split_args
 for /l %%i in (0,1,5) do set "_cp_arg%%i="
-set "_sa_s=!_cp_raw:*#=!"
-:split_args_rtrim
-if not defined _sa_s goto :eof
-if "!_sa_s:~-1!"==" " (
-    set "_sa_s=!_sa_s:~0,-1!"
-    goto :split_args_rtrim
-)
-if "!_sa_s:~-1!"=="#" set "_sa_s=!_sa_s:~0,-1!"
+set "_sa_s=!_sa_in!"
 set "_sa_n=0"
 set "_sa_max=6"
 :split_args_skip
@@ -1222,28 +1278,16 @@ if not exist "!_ex_dir!\" (
     echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
 )
-:: Forward the original argument text rather than re-assembling %1..%n
-:: ('call set' would expand '%' and double '^'). %* is not affected by
-:: shift; after the dispatch shift %0 holds the command word and %1 the
-:: profile name, so those (and an optional --) are stripped as literal
-:: prefixes. %* is captured WITHOUT a parse pass (jeb's technique: with echo
-:: on, cmd echoes a REM line verbatim, after %-expansion but before any
-:: special-character handling), so '^', '&' and '!' arrive as typed.
+:: Forward the original argument text rather than re-assembling it: %* is
+:: captured again here WITHOUT a parse pass (as at the top, but read with
+:: for /f, which takes far longer lines than set /p), and split_args
+:: returns the raw text after the command word and profile name, quotes
+:: and all, so '^', '&', '!' and quoted arguments arrive as typed.
+call :make_tempdir
+if errorlevel 1 exit /b 1
+set "_ex_tmpdir=!_mt_dir!"
+call :utf8_on
 setlocal disabledelayedexpansion
-:: A private directory per run: mkdir fails if the name exists, so two
-:: runs started in the same second (same %RANDOM% seed) cannot share it.
-set "_ex_try=0"
-:cmd_exec_mktemp
-set /a _ex_try+=1
-if %_ex_try% gtr 100 goto :cmd_exec_mktemp_failed
-set "_ex_tmpdir=%TEMP%\cp-exec-%RANDOM%%RANDOM%-%_ex_try%"
-mkdir "%_ex_tmpdir%" >nul 2>&1 || goto :cmd_exec_mktemp
-set "_ex_argfile=%_ex_tmpdir%\args.txt"
-goto :cmd_exec_capture
-:cmd_exec_mktemp_failed
-echo claude-profile: could not create a temporary directory in %TEMP% >&2
-exit /b 1
-:cmd_exec_capture
 :: The REM must run inside a FOR body for echo on to print it, but FOR
 :: substitution also runs over the expanded %*, so an argument like "%a"
 :: would become the loop value. The variable is '#' and its value is
@@ -1256,30 +1300,23 @@ setlocal
     echo on
     for %%# in (%%#) do rem * #%*#
     @echo off
-) > "%_ex_argfile%"
+) > "%_ex_tmpdir%\args.txt"
 endlocal
 set "_ex_all="
-if exist "%_ex_argfile%" for /f "usebackq delims=" %%L in ("%_ex_argfile%") do set "_ex_all=%%L"
+if exist "%_ex_tmpdir%\args.txt" for /f "usebackq delims=" %%L in ("%_ex_tmpdir%\args.txt") do set "_ex_all=%%L"
+call :utf8_off
 rmdir /s /q "%_ex_tmpdir%" >nul 2>&1
 if not defined _ex_all (
     echo claude-profile: could not read the exec arguments >&2
     exit /b 1
 )
 setlocal enabledelayedexpansion
-:: The echoed line is "rem * #<args>#" (possibly with trailing spaces): drop
-:: through the first '#', then trailing spaces, then the closing '#'.
-set "_ex_all=!_ex_all:*#=!"
-:cmd_exec_rtrim
-if "!_ex_all:~-1!"==" " (
-    set "_ex_all=!_ex_all:~0,-1!"
-    goto :cmd_exec_rtrim
-)
-if "!_ex_all:~-1!"=="#" set "_ex_all=!_ex_all:~0,-1!"
-for %%S in ("!_a0!") do set "_ex_rest=!_ex_all:*%%~S=!"
-for %%S in ("!_a1!") do set "_ex_rest=!_ex_rest:*%%~S=!"
-:: Drop an optional -- separator. Checked on the captured text with !var!
-:: only: comparing a raw %~2 breaks on an argument with an odd number of
-:: quotes.
+set "_sc_s=!_ex_all!"
+call :strip_capture
+set "_sa_in=!_sc_s!"
+call :split_args
+set "_ex_rest=!_sa_s!"
+:: Drop an optional -- separator.
 :cmd_exec_trim
 if "!_ex_rest:~0,1!"==" " (
     set "_ex_rest=!_ex_rest:~1!"
