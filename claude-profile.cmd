@@ -1,5 +1,6 @@
 @echo off
 setlocal enabledelayedexpansion
+set "_cp_nil="
 :: Never resolve bare tool names (robocopy, curl, where, git, notepad, ...)
 :: from the current directory: cmd checks it before PATH, so a robocopy.bat
 :: planted in a cloned repo would run. claude and the editor are resolved
@@ -35,7 +36,16 @@ call :cp_update_check
 :: stray '"' in an argument can never close a ( ... ) block early, start
 :: a new command, or break an `if` comparison. Raw %~1 inside a block is
 :: expanded BEFORE the block is parsed, which is exactly that bug.
-set "_a0=%~1"
+:: Each argument is read with delayed expansion off (with it on, a '!' in
+:: the argument would be silently dropped, so 'create ab!' would create
+:: 'ab'), with '^' and '!' escaped. The !_cp_nil! (always undefined) at the
+:: end of the transfer makes the enabled scope undo that escaping, so the
+:: variable holds the argument exactly as typed and validation rejects it.
+setlocal disabledelayedexpansion
+set "_t0=%~1"
+if defined _t0 set "_t0=%_t0:^=^^%"
+if defined _t0 set "_t0=%_t0:!=^!%"
+endlocal & set "_a0=%_t0%!_cp_nil!"
 :: No arguments: launch with default profile
 if not defined _a0 goto :cmd_launch_default
 
@@ -66,8 +76,7 @@ if "!_a0!"=="cat"     goto :dispatch_show
 if "!_a0!"=="edit"    goto :dispatch_edit
 
 :: Flags without a subcommand are not supported
-set "_first=%~1"
-if "!_first:~0,1!"=="-" (
+if "!_a0:~0,1!"=="-" (
     echo claude-profile: unknown command '!_a0!'. Run 'claude-profile help' for usage. >&2
     exit /b 1
 )
@@ -83,10 +92,20 @@ exit /b 1
 :: _cp_target. Commands use !_aN!, never a raw %~N.
 :dispatch_shift
 shift
-set "_a1=%~1"
-set "_a2=%~2"
-set "_a3=%~3"
-set "_a4=%~4"
+setlocal disabledelayedexpansion
+set "_t0=%~1"
+if defined _t0 set "_t0=%_t0:^=^^%"
+if defined _t0 set "_t0=%_t0:!=^!%"
+set "_t1=%~2"
+if defined _t1 set "_t1=%_t1:^=^^%"
+if defined _t1 set "_t1=%_t1:!=^!%"
+set "_t2=%~3"
+if defined _t2 set "_t2=%_t2:^=^^%"
+if defined _t2 set "_t2=%_t2:!=^!%"
+set "_t3=%~4"
+if defined _t3 set "_t3=%_t3:^=^^%"
+if defined _t3 set "_t3=%_t3:!=^!%"
+endlocal & set "_a1=%_t0%!_cp_nil!" & set "_a2=%_t1%!_cp_nil!" & set "_a3=%_t2%!_cp_nil!" & set "_a4=%_t3%!_cp_nil!"
 goto :!_cp_target!
 
 :dispatch_create
@@ -817,7 +836,11 @@ exit /b 0
 set "_cc_init=0"
 set "_cc_name="
 :cmd_create_args
-set "_cc_arg=%~1"
+setlocal disabledelayedexpansion
+set "_t0=%~1"
+if defined _t0 set "_t0=%_t0:^=^^%"
+if defined _t0 set "_t0=%_t0:!=^!%"
+endlocal & set "_cc_arg=%_t0%!_cp_nil!"
 if not defined _cc_arg goto :cmd_create_parsed
 if "!_cc_arg!"=="--init" (
     set "_cc_init=1"
