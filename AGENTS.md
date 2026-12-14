@@ -16,6 +16,8 @@ The POSIX and PowerShell implementations are sourceable function files (not stan
 - **`claude-profile-init.ps1`** (PowerShell 5.1+/pwsh 6+) — cross-platform. Dot-sourced in `$PROFILE`. Same two-function model. Uses `$args` manual parsing (not `param()`) to avoid conflicts with PowerShell parameter binding. `Get-Command -CommandType Application` to find the real `claude` binary past the function.
 - **`claude-profile.cmd`** (Windows batch) — standalone script. Uses `goto :label` dispatch, `setlocal enabledelayedexpansion`, `endlocal & set` idiom to leak `CLAUDE_CONFIG_DIR` to the caller. No transparent `claude` wrapper (cmd limitation). Users run `call claude-profile.cmd use <name>` then `claude` separately.
 
+Claude Code's shell snapshots (used by its `!` commands and Bash tool) keep `claude()`/`claude-profile()` but drop every single-underscore function and unexported variable. Both functions therefore start by checking for `_cp_data_dir` and, if it is missing, call `claude-profile-reload` (deliberately not `_`-prefixed), which re-sources `claude-profile.sh` from the install directory. PowerShell and cmd are not snapshotted, so they need no equivalent.
+
 Profile data lives at `$XDG_DATA_HOME/claude-profiles/` (Linux/macOS/WSL, default `~/.local/share/claude-profiles/`) or `%LOCALAPPDATA%\claude-profiles\` (Windows, including Git Bash/MSYS2). A `.default` file stores the default profile name as plain text without trailing newline.
 
 The tool itself is installed at `$XDG_DATA_HOME/claude-profile/` (Linux/macOS) or `%LOCALAPPDATA%\claude-profile\` (Windows) — note the singular form, distinct from the plural `claude-profiles/` data directory.
