@@ -698,9 +698,9 @@ function Get-CPDefaultName {
 # it was written as an array literal (claude --allowedTools Bash,Edit), or
 # $null when the source cannot be matched to $ArgCount arguments (splatting,
 # -name:value, an interactive call continued over several lines). Used to
-# pass arguments on exactly as a direct native call would: a typed literal like Bash,Edit becomes one
-# comma-joined argument, while an array held in a variable ($dirs) or
-# produced by an expression becomes separate arguments.
+# pass arguments on exactly as a direct native call would: a typed literal
+# like Bash,Edit becomes one comma-joined argument, while an array held in a
+# variable ($dirs) or produced by an expression becomes separate arguments.
 function Get-CPArrayLiteralFlags {
     param([System.Management.Automation.InvocationInfo]$Invocation, [int]$ArgCount)
     try {
