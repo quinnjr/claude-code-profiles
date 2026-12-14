@@ -542,6 +542,100 @@ function Sync-CPProfileSkills {
     return $true
 }
 
+# --- Profile settings helpers (create --init, show, edit, clone) ---
+
+# Writes a settings.json skeleton to $Path (UTF-8 without BOM, LF endings,
+# byte-identical to the sh and cmd skeletons apart from cmd's CRLF).
+function Write-CPSettingsSkeleton {
+    param([string]$Path)
+    $lines = @(
+        '{'
+        '  "env": {'
+        '    "ANTHROPIC_API_KEY": "YOUR_API_KEY_HERE",'
+        '    "ANTHROPIC_BASE_URL": "https://YOUR_ENDPOINT_HERE",'
+        '    "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "0"'
+        '  },'
+        '  "model": "claude-sonnet-4-6",'
+        '  "advisorModel": "claude-opus-4-8",'
+        '  "fallbackModel": ["claude-haiku-4-5"],'
+        '  "effortLevel": "high",'
+        '  "alwaysThinkingEnabled": false,'
+        '  "permissions": {'
+        '    "allow": [],'
+        '    "deny": []'
+        '  },'
+        '  "autoMemoryEnabled": true,'
+        '  "autoCompactEnabled": true,'
+        '  "fileCheckpointingEnabled": true,'
+        '  "cleanupPeriodDays": 30,'
+        '  "language": "english",'
+        '  "editorMode": "normal",'
+        '  "preferredNotifChannel": "auto"'
+        '}'
+    )
+    $text = ($lines -join "`n") + "`n"
+    [System.IO.File]::WriteAllText($Path, $text, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# Opens $Path in $env:VISUAL or $env:EDITOR. On Windows, falls back to
+# notepad; elsewhere prints a diagnostic, as the sh version does. Returns
+# nothing: the editor must keep the console's stdout (callers must not pipe
+# this function, or a terminal editor would lose its terminal).
+function Open-CPEditor {
+    param([string]$Path)
+    $editor = $null
+    if ($env:VISUAL) {
+        $editor = $env:VISUAL
+    } elseif ($env:EDITOR) {
+        $editor = $env:EDITOR
+    } elseif ($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop')) {
+        $editor = 'notepad.exe'
+    }
+    if (-not $editor) {
+        $host.UI.WriteErrorLine("claude-profile: no `$VISUAL or `$EDITOR set; settings file is at: $Path")
+        return
+    }
+    & $editor $Path
+}
+
+# Recursively copies profile directory $Source to $Dest. Links (skill
+# junctions/symlinks) are recreated as links to the same target rather
+# than followed, so a clone never duplicates a skill source and managed
+# links stay managed. Copy-Item -Recurse would follow them.
+function Copy-CPProfileTree {
+    param([string]$Source, [string]$Dest)
+    New-Item -ItemType Directory -Path $Dest -ErrorAction Stop | Out-Null
+    foreach ($item in @(Get-ChildItem -LiteralPath $Source -Force -ErrorAction Stop)) {
+        $to = Join-Path $Dest $item.Name
+        $target = $null
+        if ($item.LinkType) {
+            $target = Get-CPLinkTarget -Path $item.FullName
+        }
+        if ($target -and $item.PSIsContainer) {
+            if (-not (New-CPSkillLink -Source $target -Dest $to)) {
+                throw "could not recreate link '$to'"
+            }
+        } elseif ($target -and -not ($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop'))) {
+            New-Item -ItemType SymbolicLink -Path $to -Target $target -ErrorAction Stop | Out-Null
+        } elseif ($item.PSIsContainer) {
+            Copy-CPProfileTree -Source $item.FullName -Dest $to
+        } else {
+            Copy-Item -LiteralPath $item.FullName -Destination $to -Force -ErrorAction Stop
+        }
+    }
+}
+
+# Returns the profile name from the default file, or $null when unset.
+function Get-CPDefaultName {
+    param([string]$DefaultFile)
+    if (-not (Test-Path -LiteralPath $DefaultFile -PathType Leaf)) { return $null }
+    $name = (Get-Content -LiteralPath $DefaultFile -Raw)
+    if ($null -eq $name) { return $null }
+    $name = $name.Trim()
+    if (-not $name) { return $null }
+    return $name
+}
+
 # --- claude wrapper ---
 # Auto-resolves the default profile before calling the real claude binary.
 # If CLAUDE_CONFIG_DIR is already set (e.g. via 'claude-profile use'),
@@ -806,9 +900,24 @@ function claude-profile {
         }
 
         'create' {
-            $ArgName = if ($args.Count -gt 1) { $args[1] } else { $null }
+            $DoInit = $false
+            $ArgName = $null
+            foreach ($A in @($args | Select-Object -Skip 1)) {
+                $A = [string]$A
+                if ($A -eq '--init') {
+                    $DoInit = $true
+                } elseif ($A.StartsWith('-')) {
+                    _cp_die "unknown option '$A'"
+                    return
+                } elseif ($null -ne $ArgName) {
+                    _cp_die "unexpected argument '$A'"
+                    return
+                } else {
+                    $ArgName = $A
+                }
+            }
             if ([string]::IsNullOrEmpty($ArgName)) {
-                _cp_die 'usage: claude-profile create <name>'
+                _cp_die 'usage: claude-profile create [--init] <name>'
                 return
             }
             if (-not (_cp_validate_name $ArgName)) { return }
@@ -824,6 +933,17 @@ function claude-profile {
             # (the backward-compatible "all" default). No pool: no-op.
             if (Test-Path (Get-CPSkillPoolDir) -PathType Container) {
                 Sync-CPProfileSkills -Name $ArgName | Out-Null
+            }
+            if ($DoInit) {
+                $Settings = Join-Path $ProfileDir 'settings.json'
+                Write-CPSettingsSkeleton -Path $Settings
+                Write-Host "Config skeleton written to: $Settings"
+                Write-Host 'Tip: remove "ANTHROPIC_BASE_URL" if using the default Anthropic endpoint.'
+                # Only an explicitly configured editor opens here; the
+                # Windows notepad fallback is reserved for 'edit'.
+                if ($env:VISUAL -or $env:EDITOR) {
+                    Open-CPEditor -Path $Settings
+                }
             }
         }
 
@@ -968,6 +1088,157 @@ function claude-profile {
             } else {
                 Write-Host 'Cancelled.'
             }
+        }
+
+        { $_ -eq 'rename' -or $_ -eq 'mv' } {
+            $Old = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            $New = if ($args.Count -gt 2) { [string]$args[2] } else { '' }
+            if (-not $Old -or -not $New) {
+                _cp_die 'usage: claude-profile rename <old> <new>'
+                return
+            }
+            if ($args.Count -gt 3) {
+                _cp_die "unexpected argument: '$($args[3])'"
+                return
+            }
+            if (-not (_cp_validate_name $Old)) { return }
+            if (-not (_cp_validate_name $New)) { return }
+            $OldDir = Join-Path $DataDir $Old
+            $NewDir = Join-Path $DataDir $New
+            if (-not (Test-Path -LiteralPath $OldDir -PathType Container)) {
+                _cp_die "profile '$Old' does not exist"
+                return
+            }
+            if (Test-Path -LiteralPath $NewDir) {
+                _cp_die "profile '$New' already exists"
+                return
+            }
+            try {
+                Move-Item -LiteralPath $OldDir -Destination $NewDir -ErrorAction Stop
+            } catch {
+                _cp_die "could not rename profile '$Old': $($_.Exception.Message)"
+                return
+            }
+            Write-Host "Renamed profile: $Old -> $New"
+            # Follow the rename through default and active pointers.
+            if ((Get-CPDefaultName -DefaultFile $DefaultFile) -ceq $Old) {
+                [System.IO.File]::WriteAllText($DefaultFile, $New)
+                Write-Host "Updated default profile to: $New"
+            }
+            if ($env:CLAUDE_CONFIG_DIR -and $env:CLAUDE_CONFIG_DIR -eq $OldDir) {
+                # Keep an auto-switched session auto-managed: the marker must
+                # track the new path or it would read as a manual setting.
+                if ($env:CLAUDE_PROFILE_AUTO_SET -eq $OldDir) {
+                    $env:CLAUDE_PROFILE_AUTO_SET = $NewDir
+                }
+                $env:CLAUDE_CONFIG_DIR = $NewDir
+                Write-Host "Updated active profile to: $New"
+            }
+        }
+
+        { $_ -eq 'clone' -or $_ -eq 'copy' -or $_ -eq 'cp' } {
+            $Src = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            $Dst = if ($args.Count -gt 2) { [string]$args[2] } else { '' }
+            if (-not $Src -or -not $Dst) {
+                _cp_die 'usage: claude-profile clone <source> <dest>'
+                return
+            }
+            if ($args.Count -gt 3) {
+                _cp_die "unexpected argument: '$($args[3])'"
+                return
+            }
+            if (-not (_cp_validate_name $Src)) { return }
+            if (-not (_cp_validate_name $Dst)) { return }
+            $SrcDir = Join-Path $DataDir $Src
+            $DstDir = Join-Path $DataDir $Dst
+            if (-not (Test-Path -LiteralPath $SrcDir -PathType Container)) {
+                _cp_die "profile '$Src' does not exist"
+                return
+            }
+            if (Test-Path -LiteralPath $DstDir) {
+                _cp_die "profile '$Dst' already exists"
+                return
+            }
+            try {
+                Copy-CPProfileTree -Source $SrcDir -Dest $DstDir
+            } catch {
+                _cp_die "could not clone profile '$Src': $($_.Exception.Message)"
+                return
+            }
+            Write-Host "Cloned profile: $Src -> $Dst"
+            Write-Host "Config directory: $DstDir"
+        }
+
+        { $_ -eq 'exec' -or $_ -eq 'run' } {
+            $ArgName = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            if (-not $ArgName) {
+                _cp_die 'usage: claude-profile exec <name> [--] [claude args...]'
+                return
+            }
+            if (-not (_cp_validate_name $ArgName)) { return }
+            $ProfileDir = Join-Path $DataDir $ArgName
+            if (-not (Test-Path -LiteralPath $ProfileDir -PathType Container)) {
+                _cp_die "profile '$ArgName' does not exist. Create it with: claude-profile create $ArgName"
+                return
+            }
+            $Forward = @($args | Select-Object -Skip 2)
+            # Allow an optional -- separator before the forwarded claude args.
+            if ($Forward.Count -gt 0 -and [string]$Forward[0] -eq '--') {
+                $Forward = @($Forward | Select-Object -Skip 1)
+            }
+            $ClaudePath = (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue |
+                           Select-Object -First 1).Source
+            if (-not $ClaudePath) {
+                _cp_die "'claude' binary not found in PATH"
+                return
+            }
+            # Run the real binary with the profile set for this one command
+            # only; the session environment is restored afterwards.
+            $SavedDir = $env:CLAUDE_CONFIG_DIR
+            try {
+                $env:CLAUDE_CONFIG_DIR = $ProfileDir
+                & $ClaudePath @Forward
+            } finally {
+                if ($null -eq $SavedDir) {
+                    Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+                } else {
+                    $env:CLAUDE_CONFIG_DIR = $SavedDir
+                }
+            }
+        }
+
+        { $_ -eq 'show' -or $_ -eq 'cat' -or $_ -eq 'edit' } {
+            $Verb = if ($Command -eq 'edit') { 'edit' } else { 'show' }
+            $ArgName = if ($args.Count -gt 1) { [string]$args[1] } else { '' }
+            if (-not $ArgName) {
+                $ArgName = Get-CPDefaultName -DefaultFile $DefaultFile
+                if (-not $ArgName) {
+                    _cp_die "usage: claude-profile $Verb <name> (no default profile set)"
+                    return
+                }
+            }
+            if (-not (_cp_validate_name $ArgName)) { return }
+            $ProfileDir = Join-Path $DataDir $ArgName
+            if (-not (Test-Path -LiteralPath $ProfileDir -PathType Container)) {
+                _cp_die "profile '$ArgName' does not exist. Create it with: claude-profile create $ArgName"
+                return
+            }
+            $Settings = Join-Path $ProfileDir 'settings.json'
+            if ($Verb -eq 'show') {
+                if (-not (Test-Path -LiteralPath $Settings -PathType Leaf)) {
+                    _cp_die "profile '$ArgName' has no settings.json. Create one with: claude-profile create --init $ArgName"
+                    return
+                }
+                # One string on the output stream, so it can be piped
+                # (e.g. into ConvertFrom-Json); the host adds the final newline.
+                [System.IO.File]::ReadAllText($Settings).TrimEnd("`r", "`n")
+                return
+            }
+            if (-not (Test-Path -LiteralPath $Settings -PathType Leaf)) {
+                Write-CPSettingsSkeleton -Path $Settings
+                Write-Host "Created config skeleton: $Settings"
+            }
+            Open-CPEditor -Path $Settings
         }
 
         'skills' {
@@ -1391,7 +1662,7 @@ Usage: claude-profile [command] [args...]
 Commands:
     (no command)            Show current profile status
     use <name>              Switch session to the named profile (pins it)
-    create <name>           Create a new profile
+    create [--init] <name>  Create a new profile (--init writes a settings.json skeleton)
     list, ls                List all profiles
     default [name]          Get or set the default profile
     local [name]            Show, set (.claude-profile), or --remove the
@@ -1418,6 +1689,12 @@ Commands:
     version                 Show the installed version
     update [--force]        Update to the latest release
     delete <name>           Delete a profile
+    rename <old> <new>      Rename a profile (follows default/active pointers)
+    clone <src> <dst>       Duplicate a profile, including its config
+    exec <name> [--] [args] Run claude with a profile once, without switching
+    show [name]             Print a profile's settings.json (default if omitted)
+    edit [name]             Open a profile's settings.json in `$VISUAL/`$EDITOR
+                            (notepad on Windows when neither is set)
     help, -h, --help        Show this help message
 
 The claude command automatically uses the default profile. Use
@@ -1437,13 +1714,15 @@ skill. Hand-made entries in <profile>\skills are never touched;
 'skills install' clones GitHub repos there as such entries.
 
 Examples:
-    claude-profile create work
+    claude-profile create --init work
     claude-profile skills register humanize C:\skills\humanize
     claude-profile skills set humanize,optimize work
     claude-profile skills install quinnjr/my-skill work
     claude-profile default work
     claude-profile use work
     claude                          # runs with "work" profile
+    claude-profile exec personal -- --version
+    claude-profile clone work work-experiment
     claude-profile                  # shows active/default status
     claude-profile local work       # pin this directory tree to "work"
     claude-profile local --remove   # drop the directory-local profile
@@ -1509,3 +1788,51 @@ Examples:
         }
     }
 }
+
+# --- Tab completion ---
+# claude-profile parses $args itself (no param block), so a native-style
+# completer sees the whole command line: subcommands at the first
+# position, profile names for subcommands that take one.
+
+function Get-CPProfileNames {
+    $dataDir = Get-CPDataDir
+    if (-not (Test-Path -LiteralPath $dataDir -PathType Container)) { return @() }
+    # The shared skill pool lives beside the profiles; it is not one.
+    return @(Get-ChildItem -LiteralPath $dataDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -ne 'skills' } | ForEach-Object { $_.Name })
+}
+
+$Script:CPCompleter = {
+    param($wordToComplete, $commandAst, $cursorPosition)
+    $words = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })
+    # Index of the word being completed: an empty current word means the
+    # cursor sits after the last element.
+    $index = $words.Count
+    if ($wordToComplete) { $index = $words.Count - 1 }
+    $candidates = @()
+    if ($index -le 1) {
+        $candidates = @('use', 'create', 'list', 'ls', 'default', 'local', 'auto', 'which',
+            'skills', 'delete', 'rename', 'mv', 'clone', 'copy', 'cp', 'exec', 'run',
+            'show', 'cat', 'edit', 'version', 'update', 'help')
+    } else {
+        switch ($words[1]) {
+            { $_ -in @('use', 'default', 'which', 'delete', 'rename', 'mv', 'clone', 'copy', 'cp',
+                       'exec', 'run', 'show', 'cat', 'edit') } {
+                $candidates = Get-CPProfileNames
+            }
+            'create' { $candidates = @('--init') }
+            'local' { $candidates = @('--remove') + (Get-CPProfileNames) }
+            'auto' { $candidates = @('on', 'off', 'status') }
+            'skills' {
+                if ($index -eq 2) {
+                    $candidates = @('register', 'unregister', 'install', 'add', 'remove', 'set', 'reset', 'sync')
+                }
+            }
+            'update' { $candidates = @('--force') }
+        }
+    }
+    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {
+        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)
+    }
+}
+Register-ArgumentCompleter -Native -CommandName claude-profile -ScriptBlock $Script:CPCompleter

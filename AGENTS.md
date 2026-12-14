@@ -13,9 +13,9 @@ Four equivalent implementations: POSIX sh (sourced), fish (sourced), PowerShell 
 The POSIX, fish and PowerShell implementations are sourceable function files (not standalone scripts). They each define two functions: `claude()` (transparent wrapper) and `claude-profile()` (management). The cmd batch script is standalone since cmd lacks a function-sourcing mechanism.
 
 - **`claude-profile.sh`** (POSIX sh) — reference implementation. Sourced in `.bashrc`/`.zshrc`. Provides `claude()` wrapper that auto-resolves the default profile before calling the real binary via `command claude`. Provides `claude-profile()` for management commands. Strict POSIX only: no `local`, no `[[ ]]`, no arrays, no bashisms. Uses `printf` over `echo`, `_cp_`-prefixed variables, `return` (not `exit` — runs in user's shell). On Git Bash / MSYS2 (detected via `$MSYSTEM`), profiles are stored at `%LOCALAPPDATA%\claude-profiles\` and paths are converted via `cygpath -w` before invoking `claude.exe` so they are shared with the cmd/PowerShell implementations.
-- **`claude-profile-init.ps1`** (PowerShell 5.1+/pwsh 6+) — cross-platform. Dot-sourced in `$PROFILE`. Same two-function model. Uses `$args` manual parsing (not `param()`) to avoid conflicts with PowerShell parameter binding. `Get-Command -CommandType Application` to find the real `claude` binary past the function.
+- **`claude-profile-init.ps1`** (PowerShell 5.1+/pwsh 6+) — cross-platform. Dot-sourced in `$PROFILE`. Same two-function model. Tab completion via `Register-ArgumentCompleter -Native` (the function parses `$args`, so there are no parameters to attach a completer to). Uses `$args` manual parsing (not `param()`) to avoid conflicts with PowerShell parameter binding. `Get-Command -CommandType Application` to find the real `claude` binary past the function.
 - **`claude-profile.fish`** (fish) — native port for Linux/macOS/WSL, sourced from `config.fish`. Same commands and on-disk layout as the POSIX file (profiles, `.claude-profile`, skill pool, update cache are shared). Helpers return values on stdout since fish functions can't set caller locals; directory changes are hooked with `--on-variable PWD`. Its help text is the POSIX help text verbatim. Parity check: run the same command script under `zsh -f` (sourcing the `.sh`) and `fish -N` (sourcing the `.fish`) against fresh data dirs and diff the transcripts.
-- **`claude-profile.cmd`** (Windows batch) — standalone script. Uses `goto :label` dispatch, `setlocal enabledelayedexpansion`, `endlocal & set` idiom to leak `CLAUDE_CONFIG_DIR` to the caller. No transparent `claude` wrapper (cmd limitation). Users run `call claude-profile.cmd use <name>` then `claude` separately.
+- **`claude-profile.cmd`** (Windows batch) — standalone script. Uses `goto :label` dispatch, `setlocal enabledelayedexpansion`, `endlocal & set` idiom to leak `CLAUDE_CONFIG_DIR` to the caller. No transparent `claude` wrapper (cmd limitation). Users run `call claude-profile.cmd use <name>` then `claude` separately, or `claude-profile exec <name>`. The file is committed with CRLF endings and marked `-text` in `.gitattributes`: with LF-only endings cmd.exe can resolve a `call :label` to a `call :label` string in the middle of another line and run the wrong code. Inside `( ... )` blocks, escape `)` in `echo` text as `^)`, or it closes the block early. `exec` forwards the original `%*` text (prefix-stripped), not args rebuilt via `call set`, so `%`, `^` and `!` reach claude intact. Parity check: run the same scenario through cmd.exe (WSL interop works) with `LOCALAPPDATA` pointed at a scratch dir, and diff against the sh transcript.
 
 Claude Code's shell snapshots (used by its `!` commands and Bash tool) keep `claude()`/`claude-profile()` but drop every single-underscore function and unexported variable. Both functions therefore start by checking for `_cp_data_dir` and, if it is missing, call `claude-profile-reload` (deliberately not `_`-prefixed), which re-sources `claude-profile.sh` from the install directory. PowerShell and cmd are not snapshotted, so they need no equivalent.
 
@@ -25,20 +25,27 @@ The tool itself is installed at `$XDG_DATA_HOME/claude-profile/` (Linux/macOS) o
 
 ## Command Interface
 
-All three implementations share the same command interface:
+All four implementations share the same command interface:
 
 | Command | Description |
 |---------|-------------|
 | `claude-profile` | Show current profile status (active + default) |
 | `claude-profile use <name>` | Switch to a profile for the current session |
-| `claude-profile create <name>` | Create a new profile |
+| `claude-profile create [--init] <name>` | Create a new profile (`--init` writes a `settings.json` skeleton) |
 | `claude-profile list` | List all profiles (marks default and active) |
 | `claude-profile default [name]` | Get or set the default profile |
 | `claude-profile local [name]` | Show, set, or `--remove` the directory-local `.claude-profile` |
-| `claude-profile auto [on\|off\|status]` | Control directory-local auto-switching (sh/ps1 only) |
+| `claude-profile auto [on\|off\|status]` | Control directory-local auto-switching (not cmd) |
 | `claude-profile skills ...` | Manage the shared skill pool and per-profile selections (see below) |
 | `claude-profile which [name]` | Show the resolved config directory path |
 | `claude-profile delete <name>` | Delete a profile (with confirmation) |
+| `claude-profile rename <old> <new>` | Rename a profile; follows the default, active, and auto-set pointers |
+| `claude-profile clone <src> <dst>` | Duplicate a profile; skill links are recreated as links, not followed |
+| `claude-profile exec <name> [--] [args]` | Run `claude` once with a profile, leaving the session unchanged |
+| `claude-profile show [name]` | Print a profile's `settings.json` (default profile if omitted) |
+| `claude-profile edit [name]` | Open `settings.json` in `$VISUAL`/`$EDITOR` (Notepad fallback on Windows), writing the skeleton first if missing |
+| `claude-profile version` | Show the installed version |
+| `claude-profile update [--force]` | Update to the latest release |
 | `claude-profile help` | Show help |
 
 ## Directory-Local Profiles
@@ -54,12 +61,12 @@ Because bash re-runs the resolver on every prompt, `_cp_auto_switch` short-circu
 ## Per-Profile Skills
 
 A shared skill pool lives at `<data-root>/skills/` (the profile name
-`skills` is therefore reserved and rejected by validation in all three
+`skills` is therefore reserved and rejected by validation in all four
 implementations, including the `.claude-profile` resolvers). `skills
 register <name> <path>` links a skill source directory (must contain
 `SKILL.md`) into the pool — `ln -s` on POSIX, directory junctions
 (`mklink /J`, no admin rights) on Windows including via Git Bash
-(`cmd //c mklink /J` + `cygpath -w`) so all three implementations share
+(`cmd //c mklink /J` + `cygpath -w`) so all implementations share
 the links.
 
 Each profile may have a `skills.conf` manifest (one pool-skill name per
@@ -90,7 +97,7 @@ comparison against `<pool>\<name>`.
 
 ## Validation Rules
 
-Profile names must match `[A-Za-z0-9_-]+`. Reject: empty, starts with `.`, contains `/` or `\` or `..`. This prevents path traversal — all three implementations enforce this identically.
+Profile names must match `[A-Za-z0-9_-]+`. Reject: empty, starts with `.`, contains `/` or `\` or `..`. This prevents path traversal — all four implementations enforce this identically, with the same messages.
 
 ## Checking Scripts
 

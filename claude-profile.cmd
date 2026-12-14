@@ -38,6 +38,16 @@ if "%~1"=="--help"  goto :usage
 if "%~1"=="version" goto :dispatch_version
 if "%~1"=="update"  goto :dispatch_update
 if "%~1"=="skills"  goto :dispatch_skills
+if "%~1"=="rename"  goto :dispatch_rename
+if "%~1"=="mv"      goto :dispatch_rename
+if "%~1"=="clone"   goto :dispatch_clone
+if "%~1"=="copy"    goto :dispatch_clone
+if "%~1"=="cp"      goto :dispatch_clone
+if "%~1"=="exec"    goto :dispatch_exec
+if "%~1"=="run"     goto :dispatch_exec
+if "%~1"=="show"    goto :dispatch_show
+if "%~1"=="cat"     goto :dispatch_show
+if "%~1"=="edit"    goto :dispatch_edit
 
 :: Flags without a subcommand are not supported
 set "_first=%~1"
@@ -91,6 +101,26 @@ goto :cmd_update
 :dispatch_skills
 shift
 goto :cmd_skills
+
+:dispatch_rename
+shift
+goto :cmd_rename
+
+:dispatch_clone
+shift
+goto :cmd_clone
+
+:dispatch_exec
+shift
+goto :cmd_exec
+
+:dispatch_show
+shift
+goto :cmd_show
+
+:dispatch_edit
+shift
+goto :cmd_edit
 
 :get_epoch
 :: cmd has no native epoch-time support; PowerShell ships with every
@@ -283,7 +313,7 @@ echo.
 echo Commands:
 echo     (no command)            Activate the .claude-profile or default profile
 echo     use ^<name^>              Activate the named profile
-echo     create ^<name^>           Create a new profile
+echo     create [--init] ^<name^>  Create a new profile (--init writes a settings.json skeleton^)
 echo     list, ls                List all profiles
 echo     default [name]          Get or set the default profile
 echo     local [name]            Show, set (.claude-profile), or --remove the
@@ -302,10 +332,17 @@ echo     skills reset [profile]           Back to the default (all pool skills^)
 echo     skills sync [profile^|--all]      Re-materialize skill links
 echo     version                 Show the installed version
 echo     update [--force]        Update to the latest release
+echo     rename ^<old^> ^<new^>      Rename a profile (follows default/active pointers^)
+echo     clone ^<src^> ^<dst^>       Duplicate a profile, including its config
+echo     exec ^<name^> [--] [args] Run claude with a profile once, without switching
+echo     show [name]             Print a profile's settings.json (default if omitted^)
+echo     edit [name]             Open a profile's settings.json in %%VISUAL%%/%%EDITOR%%
+echo                             (notepad when neither is set^)
 echo     help, -h, --help        Show this help message
 echo.
 echo Use 'call claude-profile use ^<name^>' to set CLAUDE_CONFIG_DIR in the
-echo current cmd session, then run 'claude' separately.
+echo current cmd session, then run 'claude' separately. 'rename' updates the
+echo session's CLAUDE_CONFIG_DIR the same way when run with 'call'.
 echo.
 echo A directory containing a .claude-profile file (holding a profile name)
 echo is preferred over the default profile by a bare 'call claude-profile'.
@@ -319,11 +356,13 @@ echo gets every pool skill. Hand-made entries are never touched; 'skills install
 echo clones GitHub repos there as such entries.
 echo.
 echo Examples:
-echo     claude-profile create work
+echo     claude-profile create --init work
 echo     claude-profile skills install quinnjr/my-skill work
 echo     claude-profile default work
 echo     call claude-profile use work     # activates "work" profile
 echo     claude                           # runs with "work" profile
+echo     claude-profile exec personal -- --version
+echo     claude-profile clone work work-experiment
 echo     claude-profile local work        # write .claude-profile here
 echo     call claude-profile              # activates "work" from .claude-profile
 exit /b 0
@@ -340,26 +379,27 @@ if "%_vn_name%"=="" (
     exit /b 1
 )
 
-:: Check starts with dot
+:: Same checks, order, and messages as the sh/fish/PowerShell versions.
 if "!_vn_name:~0,1!"=="." (
-    echo claude-profile: invalid profile name '%_vn_name%': must not contain '/' or start with '.' >&2
+    echo claude-profile: invalid profile name '!_vn_name!': must not start with '.' >&2
     exit /b 1
 )
-
-:: Check for path traversal and slashes (/  \  ..)
-:: We use findstr with regex mode for reliable matching
-echo !_vn_name! | findstr /R "[/\\]" >nul 2>&1 && (
-    echo claude-profile: invalid profile name '%_vn_name%': must not contain '/' or start with '.' >&2
+echo !_vn_name!| findstr /L /C:".." >nul 2>&1 && (
+    echo claude-profile: invalid profile name '!_vn_name!': must not contain '..' >&2
     exit /b 1
 )
-echo !_vn_name! | findstr /C:".." >nul 2>&1 && (
-    echo claude-profile: invalid profile name '%_vn_name%': must not contain '/' or start with '.' >&2
+echo !_vn_name!| findstr /L /C:"/" >nul 2>&1 && (
+    echo claude-profile: invalid profile name '!_vn_name!': must not contain '/' >&2
+    exit /b 1
+)
+echo !_vn_name!| findstr /R "[\\]" >nul 2>&1 && (
+    echo claude-profile: invalid profile name '!_vn_name!': must not contain '\' >&2
     exit /b 1
 )
 
 :: Check only valid characters (letters, digits, hyphens, underscores)
 echo !_vn_name!| findstr /R "^[a-zA-Z0-9_-][a-zA-Z0-9_-]*$" >nul 2>&1 || (
-    echo claude-profile: invalid profile name '%_vn_name%': use only letters, digits, hyphens, underscores >&2
+    echo claude-profile: invalid profile name '!_vn_name!': use only letters, digits, hyphens, underscores >&2
     exit /b 1
 )
 
@@ -707,26 +747,271 @@ echo Removed %CD%\.claude-profile
 exit /b 0
 
 :cmd_create
+set "_cc_init=0"
+set "_cc_name="
+:cmd_create_args
+if "%~1"=="" goto :cmd_create_parsed
+if "%~1"=="--init" (
+    set "_cc_init=1"
+    shift
+    goto :cmd_create_args
+)
+set "_cc_arg=%~1"
+if "!_cc_arg:~0,1!"=="-" (
+    echo claude-profile: unknown option '%~1' >&2
+    exit /b 1
+)
+if defined _cc_name (
+    echo claude-profile: unexpected argument '%~1' >&2
+    exit /b 1
+)
+set "_cc_name=%~1"
+shift
+goto :cmd_create_args
+
+:cmd_create_parsed
+if not defined _cc_name (
+    echo claude-profile: usage: claude-profile create [--init] ^<name^> >&2
+    exit /b 1
+)
+set "_vn_name=!_cc_name!"
+call :validate_name
+if errorlevel 1 exit /b 1
+
+set "_cc_dir=%DATA_DIR%\!_cc_name!"
+if exist "!_cc_dir!\" (
+    echo claude-profile: profile '!_cc_name!' already exists >&2
+    exit /b 1
+)
+mkdir "!_cc_dir!"
+echo Created profile: !_cc_name!
+echo Config directory: !_cc_dir!
+:: A new profile has no manifest, so this links every pool skill (the
+:: backward-compatible "all" default). No pool: no-op.
+set "_sk_pool=%DATA_DIR%\skills"
+if exist "%DATA_DIR%\skills\" call :sync_profile "!_cc_name!"
+if "!_cc_init!"=="0" exit /b 0
+set "_cc_settings=!_cc_dir!\settings.json"
+call :write_skeleton "!_cc_settings!"
+echo Config skeleton written to: !_cc_settings!
+echo Tip: remove "ANTHROPIC_BASE_URL" if using the default Anthropic endpoint.
+:: Only an explicitly configured editor opens here; the notepad fallback is
+:: reserved for 'edit'.
+if defined VISUAL goto :cmd_create_edit
+if defined EDITOR goto :cmd_create_edit
+exit /b 0
+
+:cmd_create_edit
+call :open_editor "!_cc_settings!"
+exit /b 0
+
+:: --- Settings helpers (create --init, show, edit) ---
+
+:: write_skeleton <path> -- writes the settings.json skeleton shared with the
+:: sh, fish, and PowerShell versions (CRLF here, otherwise identical).
+:write_skeleton
+> "%~1" (
+echo {
+echo   "env": {
+echo     "ANTHROPIC_API_KEY": "YOUR_API_KEY_HERE",
+echo     "ANTHROPIC_BASE_URL": "https://YOUR_ENDPOINT_HERE",
+echo     "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "0"
+echo   },
+echo   "model": "claude-sonnet-4-6",
+echo   "advisorModel": "claude-opus-4-8",
+echo   "fallbackModel": ["claude-haiku-4-5"],
+echo   "effortLevel": "high",
+echo   "alwaysThinkingEnabled": false,
+echo   "permissions": {
+echo     "allow": [],
+echo     "deny": []
+echo   },
+echo   "autoMemoryEnabled": true,
+echo   "autoCompactEnabled": true,
+echo   "fileCheckpointingEnabled": true,
+echo   "cleanupPeriodDays": 30,
+echo   "language": "english",
+echo   "editorMode": "normal",
+echo   "preferredNotifChannel": "auto"
+echo }
+)
+exit /b 0
+
+:: open_editor <path> -- %VISUAL%, else %EDITOR%, else notepad. 'call' lets
+:: a .cmd/.bat editor shim (e.g. code.cmd) return here afterwards.
+:open_editor
+if defined VISUAL (
+    call "%VISUAL%" "%~1"
+    exit /b 0
+)
+if defined EDITOR (
+    call "%EDITOR%" "%~1"
+    exit /b 0
+)
+notepad "%~1"
+exit /b 0
+
+:cmd_rename
+set "_rn_old=%~1"
+set "_rn_new=%~2"
+if not defined _rn_old goto :cmd_rename_usage
+if not defined _rn_new goto :cmd_rename_usage
+if not "%~3"=="" (
+    echo claude-profile: unexpected argument: '%~3' >&2
+    exit /b 1
+)
+set "_vn_name=!_rn_old!"
+call :validate_name
+if errorlevel 1 exit /b 1
+set "_vn_name=!_rn_new!"
+call :validate_name
+if errorlevel 1 exit /b 1
+set "_rn_old_dir=%DATA_DIR%\!_rn_old!"
+set "_rn_new_dir=%DATA_DIR%\!_rn_new!"
+if not exist "!_rn_old_dir!\" (
+    echo claude-profile: profile '!_rn_old!' does not exist >&2
+    exit /b 1
+)
+if exist "!_rn_new_dir!" (
+    echo claude-profile: profile '!_rn_new!' already exists >&2
+    exit /b 1
+)
+move "!_rn_old_dir!" "!_rn_new_dir!" >nul 2>&1
+if not exist "!_rn_new_dir!\" (
+    echo claude-profile: could not rename profile '!_rn_old!' >&2
+    exit /b 1
+)
+echo Renamed profile: !_rn_old! -^> !_rn_new!
+:: Follow the rename through the default and active pointers.
+set "_rn_cur="
+if exist "%DEFAULT_FILE%" set /p _rn_cur=<"%DEFAULT_FILE%"
+if "!_rn_cur!"=="!_rn_old!" (
+    <nul set /p "=!_rn_new!" >"%DEFAULT_FILE%"
+    echo Updated default profile to: !_rn_new!
+)
+if not defined CLAUDE_CONFIG_DIR exit /b 0
+if /i not "!CLAUDE_CONFIG_DIR!"=="!_rn_old_dir!" exit /b 0
+echo Updated active profile to: !_rn_new!
+:: Reaches the caller's session only when invoked with 'call', as with 'use'.
+endlocal & set "CLAUDE_CONFIG_DIR=%_rn_new_dir%"
+exit /b 0
+
+:cmd_rename_usage
+echo claude-profile: usage: claude-profile rename ^<old^> ^<new^> >&2
+exit /b 1
+
+:cmd_clone
+set "_cn_src=%~1"
+set "_cn_dst=%~2"
+if not defined _cn_src goto :cmd_clone_usage
+if not defined _cn_dst goto :cmd_clone_usage
+if not "%~3"=="" (
+    echo claude-profile: unexpected argument: '%~3' >&2
+    exit /b 1
+)
+set "_vn_name=!_cn_src!"
+call :validate_name
+if errorlevel 1 exit /b 1
+set "_vn_name=!_cn_dst!"
+call :validate_name
+if errorlevel 1 exit /b 1
+set "_cn_src_dir=%DATA_DIR%\!_cn_src!"
+set "_cn_dst_dir=%DATA_DIR%\!_cn_dst!"
+if not exist "!_cn_src_dir!\" (
+    echo claude-profile: profile '!_cn_src!' does not exist >&2
+    exit /b 1
+)
+if exist "!_cn_dst_dir!" (
+    echo claude-profile: profile '!_cn_dst!' already exists >&2
+    exit /b 1
+)
+:: /SJ copies skill junctions as junctions rather than duplicating their
+:: targets, so managed links stay managed. Exit codes 8+ mean failure.
+robocopy "!_cn_src_dir!" "!_cn_dst_dir!" /E /SJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP >nul 2>&1
+if errorlevel 8 (
+    echo claude-profile: could not clone profile '!_cn_src!' >&2
+    exit /b 1
+)
+echo Cloned profile: !_cn_src! -^> !_cn_dst!
+echo Config directory: !_cn_dst_dir!
+exit /b 0
+
+:cmd_clone_usage
+echo claude-profile: usage: claude-profile clone ^<source^> ^<dest^> >&2
+exit /b 1
+
+:cmd_exec
 if "%~1"=="" (
-    echo claude-profile: usage: claude-profile create ^<name^> >&2
+    echo claude-profile: usage: claude-profile exec ^<name^> [--] [claude args...] >&2
     exit /b 1
 )
 set "_vn_name=%~1"
 call :validate_name
 if errorlevel 1 exit /b 1
-
-set "_cc_dir=%DATA_DIR%\%~1"
-if exist "%_cc_dir%\" (
-    echo claude-profile: profile '%~1' already exists >&2
+set "_ex_dir=%DATA_DIR%\%~1"
+if not exist "!_ex_dir!\" (
+    echo claude-profile: profile '%~1' does not exist. Create it with: claude-profile create %~1 >&2
     exit /b 1
 )
-mkdir "%_cc_dir%"
-echo Created profile: %~1
-echo Config directory: %_cc_dir%
-:: A new profile has no manifest, so this links every pool skill (the
-:: backward-compatible "all" default). No pool: no-op.
-set "_sk_pool=%DATA_DIR%\skills"
-if exist "%DATA_DIR%\skills\" call :sync_profile "%~1"
+:: Forward the original argument text rather than re-assembling %1..%n:
+:: rebuilding through 'call set' would expand '%' and double '^'. %* is not
+:: affected by shift, and after the dispatch shift %0 holds the command word
+:: and %1 the profile name, so strip those (and an optional --) as literal
+:: prefixes. Captured with delayed expansion off so '!' survives.
+setlocal disabledelayedexpansion
+set _ex_all=%*
+setlocal enabledelayedexpansion
+set "_ex_rest=!_ex_all:*%0=!"
+set "_ex_rest=!_ex_rest:*%1=!"
+if "%~2"=="--" set "_ex_rest=!_ex_rest:*--=!"
+:: CLAUDE_CONFIG_DIR is set inside this script's setlocal, so the caller's
+:: session is left untouched even when invoked with 'call'. Delayed
+:: expansion goes off again first: a claude.cmd shim (npm install) inherits
+:: it and would strip '!' and '^' from the args. No 'call' on claude: it
+:: would re-expand '%'. A claude.cmd shim therefore replaces this script,
+:: which only ends it, with claude's exit code.
+set "CLAUDE_CONFIG_DIR=!_ex_dir!"
+setlocal disabledelayedexpansion
+claude%_ex_rest%
+exit /b %errorlevel%
+
+:cmd_show
+set "_sh_verb=show"
+goto :cmd_show_resolve
+
+:cmd_edit
+set "_sh_verb=edit"
+
+:cmd_show_resolve
+set "_sh_name=%~1"
+if not defined _sh_name if exist "%DEFAULT_FILE%" set /p _sh_name=<"%DEFAULT_FILE%"
+if not defined _sh_name (
+    echo claude-profile: usage: claude-profile !_sh_verb! ^<name^> ^(no default profile set^) >&2
+    exit /b 1
+)
+set "_vn_name=!_sh_name!"
+call :validate_name
+if errorlevel 1 exit /b 1
+set "_sh_dir=%DATA_DIR%\!_sh_name!"
+if not exist "!_sh_dir!\" (
+    echo claude-profile: profile '!_sh_name!' does not exist. Create it with: claude-profile create !_sh_name! >&2
+    exit /b 1
+)
+set "_sh_settings=!_sh_dir!\settings.json"
+if "!_sh_verb!"=="edit" goto :cmd_edit_open
+if not exist "!_sh_settings!" (
+    echo claude-profile: profile '!_sh_name!' has no settings.json. Create one with: claude-profile create --init !_sh_name! >&2
+    exit /b 1
+)
+type "!_sh_settings!"
+exit /b 0
+
+:cmd_edit_open
+if not exist "!_sh_settings!" (
+    call :write_skeleton "!_sh_settings!"
+    echo Created config skeleton: !_sh_settings!
+)
+call :open_editor "!_sh_settings!"
 exit /b 0
 
 :cmd_list
@@ -738,6 +1023,15 @@ if not exist "%DATA_DIR%\" (
 set "_cl_default="
 if exist "%DEFAULT_FILE%" (
     set /p _cl_default=<"%DEFAULT_FILE%"
+)
+
+:: Active profile = CLAUDE_CONFIG_DIR when it is a direct child of DATA_DIR
+:: (case-insensitive, as Windows paths are).
+set "_cl_active="
+if defined CLAUDE_CONFIG_DIR (
+    for %%a in ("!CLAUDE_CONFIG_DIR!") do (
+        if /i "%%~dpa"=="%DATA_DIR%\" set "_cl_active=%%~nxa"
+    )
 )
 
 call :pool_skills
@@ -752,11 +1046,14 @@ for /d %%d in ("%DATA_DIR%\*") do (
             call :count_manifest
             set "_cl_note= [skills: !_mf_count!/!_pl_count!]"
         )
-        if "!_cl_name!"=="!_cl_default!" (
-            echo * !_cl_name! (default^)!_cl_note!
-        ) else (
-            echo   !_cl_name!!_cl_note!
-        )
+        set "_cl_isdef=0"
+        set "_cl_isact=0"
+        if "!_cl_name!"=="!_cl_default!" set "_cl_isdef=1"
+        if /i "!_cl_name!"=="!_cl_active!" set "_cl_isact=1"
+        if "!_cl_isdef!!_cl_isact!"=="11" echo ^>* !_cl_name! ^(default, active^)!_cl_note!
+        if "!_cl_isdef!!_cl_isact!"=="10" echo  * !_cl_name! ^(default^)!_cl_note!
+        if "!_cl_isdef!!_cl_isact!"=="01" echo ^>  !_cl_name! ^(active^)!_cl_note!
+        if "!_cl_isdef!!_cl_isact!"=="00" echo    !_cl_name!!_cl_note!
     )
 )
 
@@ -951,6 +1248,11 @@ exit /b 1
 :cmd_which
 :: Resolve profile dir for optional name argument
 set "_rp_name=%~1"
+if not "!_rp_name!"=="" (
+    set "_vn_name=!_rp_name!"
+    call :validate_name
+    if errorlevel 1 exit /b 1
+)
 if "!_rp_name!"=="" (
     if not exist "%DEFAULT_FILE%" (
         echo claude-profile: no default profile set. Use: claude-profile default ^<name^> >&2
@@ -976,12 +1278,15 @@ if "%~1"=="" (
     exit /b 1
 )
 if not "%~2"=="" (
-    echo claude-profile: 'use' takes exactly one argument (profile name) >&2
+    echo claude-profile: 'use' takes exactly one argument ^(profile name^) >&2
     exit /b 1
 )
 
 :: Resolve profile dir
 set "_rp_name=%~1"
+set "_vn_name=!_rp_name!"
+call :validate_name
+if errorlevel 1 exit /b 1
 set "_rp_dir=%DATA_DIR%\!_rp_name!"
 if not exist "!_rp_dir!\" (
     echo claude-profile: profile '!_rp_name!' does not exist. Create it with: claude-profile create !_rp_name! >&2

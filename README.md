@@ -42,7 +42,7 @@ claude -p "explain this code"
 |---------|-------------|
 | `claude-profile` | Show current profile status |
 | `claude-profile use <name>` | Switch to a profile for this session |
-| `claude-profile create <name>` | Create a new profile |
+| `claude-profile create [--init] <name>` | Create a new profile (`--init` writes a `settings.json` skeleton) |
 | `claude-profile list` | List all profiles |
 | `claude-profile default [name]` | Get or set the default profile |
 | `claude-profile local [name]` | Show, set, or `--remove` this directory's `.claude-profile` |
@@ -62,12 +62,17 @@ claude -p "explain this code"
 | `claude-profile clone <src> <dst>` | Duplicate a profile, including its config |
 | `claude-profile exec <name> [--] [args]` | Run `claude` with a profile once, without switching |
 | `claude-profile show [name]` | Print a profile's `settings.json` (default profile if omitted) |
-| `claude-profile edit [name]` | Open a profile's `settings.json` in `$VISUAL`/`$EDITOR` |
+| `claude-profile edit [name]` | Open a profile's `settings.json` in `$VISUAL`/`$EDITOR` (Notepad on Windows when neither is set) |
 | `claude-profile version` | Show the installed version |
 | `claude-profile update [--force]` | Update to the latest release |
 | `claude-profile help` | Show help |
 
-Tab-completion of subcommands and profile names is available in bash, zsh, and fish.
+Tab-completion of subcommands and profile names is available in bash, zsh, fish, and PowerShell.
+
+On cmd.exe, run `rename` with `call` (as with `use`) so a renamed active
+profile also updates the session's `CLAUDE_CONFIG_DIR`. `exec` is the
+one-step way to run `claude` with a profile there, since cmd has no
+`claude` wrapper.
 
 ## How It Works
 
