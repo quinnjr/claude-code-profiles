@@ -1658,14 +1658,22 @@ if exist "!_sk_pool!\!_a2!" (
     echo claude-profile: skill '!_a2!' is already registered >&2
     exit /b 1
 )
-set "_sk_abs=%~f3"
-mklink /J "!_sk_pool!\!_a2!" "!_sk_abs!" >nul 2>&1
+:: The absolute source path comes from %%~f in a FOR body with delayed
+:: expansion switched off: with it on, a '!' in the path would be dropped
+:: and the junction would point at a different folder.
+for %%L in ("!_sk_pool!\!_a2!") do for %%P in ("!_a3!") do (
+    setlocal disabledelayedexpansion
+    mklink /J "%%~L" "%%~fP" >nul 2>&1
+    if exist "%%~L\" (
+        echo Registered skill: %%~nxL -^> %%~fP
+        echo Run 'claude-profile skills sync --all' to link it into unfiltered profiles.
+    )
+    endlocal
+)
 if not exist "!_sk_pool!\!_a2!\" (
     echo claude-profile: could not create pool link for '!_a2!' >&2
     exit /b 1
 )
-echo Registered skill: !_a2! -^> !_sk_abs!
-echo Run 'claude-profile skills sync --all' to link it into unfiltered profiles.
 exit /b 0
 
 :cmd_skills_unregister
