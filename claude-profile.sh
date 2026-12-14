@@ -535,8 +535,9 @@ _cp_verify_checksum() {
     [ "$_cp_vc_expected" = "$_cp_vc_actual" ]
 }
 
-# Fetches, checksum-verifies, and atomically replaces claude-profile.sh (and
-# the shared VERSION file) from the latest GitHub release. Exit status 0 on
+# Fetches, checksum-verifies, and atomically replaces claude-profile.sh (plus
+# claude-profile.fish when installed, and the shared VERSION file) from the
+# latest GitHub release. Exit status 0 on
 # success, 1 on any failure — never leaves a partial install in place.
 #
 # NOTE: deliberately does NOT use `trap ... EXIT` for temp-dir cleanup.
@@ -611,6 +612,22 @@ _cp_do_update() {
         rm -rf "$_cp_upd_tmpdir"
         return 1
     fi
+    # The fish port shares this install dir and VERSION file, so refresh it
+    # too when installed; otherwise VERSION would overstate its release.
+    _cp_upd_fish=0
+    if [ -f "${_cp_upd_install}/claude-profile.fish" ]; then
+        _cp_upd_fish=1
+        if ! curl -fsSL --connect-timeout 10 --max-time 60 -o "${_cp_upd_tmpdir}/claude-profile.fish" "${_cp_upd_base}/claude-profile.fish" 2>/dev/null; then
+            _cp_die "update failed: could not download claude-profile.fish"
+            rm -rf "$_cp_upd_tmpdir"
+            return 1
+        fi
+        if ! _cp_verify_checksum "${_cp_upd_tmpdir}/claude-profile.fish" "${_cp_upd_tmpdir}/SHA256SUMS"; then
+            _cp_die "update failed: claude-profile.fish checksum mismatch"
+            rm -rf "$_cp_upd_tmpdir"
+            return 1
+        fi
+    fi
 
     _cp_upd_downloaded_version=$(cat "${_cp_upd_tmpdir}/VERSION")
     if [ "$_cp_upd_downloaded_version" != "$_cp_upd_latest" ]; then
@@ -621,6 +638,11 @@ _cp_do_update() {
 
     if ! mv -f "${_cp_upd_tmpdir}/claude-profile.sh" "${_cp_upd_install}/claude-profile.sh"; then
         _cp_die "update failed: could not replace claude-profile.sh"
+        rm -rf "$_cp_upd_tmpdir"
+        return 1
+    fi
+    if [ "$_cp_upd_fish" -eq 1 ] && ! mv -f "${_cp_upd_tmpdir}/claude-profile.fish" "${_cp_upd_install}/claude-profile.fish"; then
+        _cp_die "update failed: could not replace claude-profile.fish"
         rm -rf "$_cp_upd_tmpdir"
         return 1
     fi
