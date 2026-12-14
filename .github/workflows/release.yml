@@ -2,7 +2,7 @@ name: Release
 
 # Automates what was previously a manual step (docs/plans/2026-07-06-auto-updater-plan.md,
 # Task 13): generate SHA256SUMS for the release-checksum-verified `claude-profile update`
-# command and attach it, alongside VERSION and the three scripts, as GitHub Release assets.
+# command and attach it, alongside VERSION and the four scripts, as GitHub Release assets.
 #
 # Trigger: push a tag matching vX.Y.Z (after bumping VERSION to match, per the existing
 # release convention: bump VERSION, commit, tag, push).
@@ -37,7 +37,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          assets=(VERSION claude-profile.sh claude-profile-init.ps1 claude-profile.cmd SHA256SUMS)
+          assets=(VERSION claude-profile.sh claude-profile.fish claude-profile-init.ps1 claude-profile.cmd SHA256SUMS)
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else

@@ -10,7 +10,8 @@
 # Provides:
 #   claude           — runs Claude Code with the active/default profile
 #   claude-profile   — manage profiles (use, create, list, default, which,
-#                      delete, rename, clone, exec, show, edit)
+#                      delete, rename, clone, exec, show, edit,
+#                      version, update)
 #
 # Supported on Linux, macOS, and WSL. (Fish does not run under Git Bash/MSYS,
 # so the cygpath handling from the POSIX version is intentionally omitted.)
@@ -82,6 +83,208 @@ function _cp_active_name --description 'Echo the active managed profile name, if
     if string match -q "$data/*" -- $CLAUDE_CONFIG_DIR
         basename "$CLAUDE_CONFIG_DIR"
     end
+end
+
+# --- Version and self-update ---
+# Mirrors claude-profile.sh's `version` / `update`. The install directory and
+# its VERSION file are shared with the POSIX script, so an update refreshes
+# every script installed there; otherwise VERSION would name a release that
+# one of the installed scripts is not on.
+
+function _cp_install_dir --description 'Resolve the claude-profile install directory'
+    if set -q XDG_DATA_HOME; and test -n "$XDG_DATA_HOME"
+        printf '%s\n' "$XDG_DATA_HOME/claude-profile"
+    else
+        printf '%s\n' "$HOME/.local/share/claude-profile"
+    end
+end
+
+function _cp_installed_version --description 'Print the installed version, or unknown'
+    set -l file (_cp_install_dir)/VERSION
+    if test -f "$file"
+        set -l ver (cat "$file" | string trim)
+        if test -n "$ver[1]"
+            printf '%s\n' "$ver[1]"
+            return 0
+        end
+    end
+    printf 'unknown\n'
+end
+
+# Numeric MAJOR.MINOR.PATCH comparison: succeeds if $argv[1] < $argv[2].
+# "unknown" sorts below every real version and equals itself.
+function _cp_version_lt --description 'Succeed if the first version is older than the second'
+    set -l a $argv[1]
+    set -l b $argv[2]
+    if test "$a" = unknown
+        if test "$b" = unknown
+            return 1
+        end
+        return 0
+    end
+    if test "$b" = unknown
+        return 1
+    end
+    set -l pa (string split . -- $a)
+    set -l pb (string split . -- $b)
+    for i in 1 2 3
+        set -l x 0
+        set -l y 0
+        if set -q pa[$i]; and string match -qr '^[0-9]+$' -- $pa[$i]
+            set x $pa[$i]
+        end
+        if set -q pb[$i]; and string match -qr '^[0-9]+$' -- $pb[$i]
+            set y $pb[$i]
+        end
+        if test $x -lt $y
+            return 0
+        end
+        if test $x -gt $y
+            return 1
+        end
+    end
+    return 1
+end
+
+function _cp_sha256 --description 'Print the SHA-256 of a file'
+    if command -q sha256sum
+        sha256sum -- $argv[1] | string split -f1 ' '
+    else
+        shasum -a 256 -- $argv[1] | string split -f1 ' '
+    end
+end
+
+# Checks a file against the entry for its basename in a SHA256SUMS file.
+function _cp_verify_checksum --description 'Verify a file against a SHA256SUMS file'
+    set -l name (basename -- $argv[1])
+    set -l expected ""
+    while read -l line
+        set -l parts (string match -r '^([0-9a-fA-F]{64}) [ *](.+)$' -- $line)
+        if test (count $parts) -eq 3; and test "$parts[3]" = "$name"
+            set expected (string lower -- $parts[2])
+            break
+        end
+    end <$argv[2]
+    if test -z "$expected"
+        return 1
+    end
+    set -l actual (_cp_sha256 $argv[1])
+    test "$expected" = (string lower -- "$actual[1]")
+end
+
+# Fetches, checksum-verifies and replaces the installed scripts and VERSION
+# from the latest GitHub release. Nothing is replaced unless every file
+# downloaded and verified.
+function _cp_do_update --description 'Update claude-profile from the latest GitHub release'
+    set -l force 0
+    if test (count $argv) -gt 1
+        _cp_die "usage: claude-profile update [--force]"
+        return 1
+    end
+    switch "$argv[1]"
+        case --force
+            set force 1
+        case ''
+        case '*'
+            _cp_die "usage: claude-profile update [--force]"
+            return 1
+    end
+
+    if not command -q curl
+        _cp_die "update requires curl"
+        return 1
+    end
+    if not command -q sha256sum; and not command -q shasum
+        _cp_die "update requires sha256sum or shasum"
+        return 1
+    end
+
+    set -l api https://api.github.com/repos/quinnjr/claude-code-profiles
+    if set -q CLAUDE_PROFILE_UPDATE_API_BASE; and test -n "$CLAUDE_PROFILE_UPDATE_API_BASE"
+        set api $CLAUDE_PROFILE_UPDATE_API_BASE
+    end
+    set -l asset_base https://github.com/quinnjr/claude-code-profiles/releases/download
+    if set -q CLAUDE_PROFILE_UPDATE_ASSET_BASE; and test -n "$CLAUDE_PROFILE_UPDATE_ASSET_BASE"
+        set asset_base $CLAUDE_PROFILE_UPDATE_ASSET_BASE
+    end
+
+    set -l resp (curl -fsSL --connect-timeout 10 --max-time 30 "$api/releases/latest" 2>/dev/null)
+    if test $status -ne 0
+        _cp_die "update failed: could not reach GitHub"
+        return 1
+    end
+    set -l latest (string match -rg '"tag_name"\s*:\s*"v?([0-9]+\.[0-9]+\.[0-9]+)"' -- $resp)
+    if test -z "$latest[1]"
+        _cp_die "update failed: could not determine latest version"
+        return 1
+    end
+    set latest $latest[1]
+
+    set -l installed (_cp_installed_version)
+    if test $force -eq 0; and test "$installed" != unknown; and not _cp_version_lt $installed $latest
+        _cp_die "already up to date (v$installed); latest is v$latest"
+        return 1
+    end
+
+    set -l install (_cp_install_dir)
+    if not mkdir -p "$install"
+        _cp_die "update failed: could not create install directory"
+        return 1
+    end
+    set -l tmp (mktemp -d "$install/.update.XXXXXX")
+    if test $status -ne 0
+        _cp_die "update failed: could not create temp directory"
+        return 1
+    end
+    set -l base "$asset_base/v$latest"
+
+    # The fish port is always refreshed; the POSIX script too when installed.
+    set -l scripts claude-profile.fish
+    if test -f "$install/claude-profile.sh"
+        set -a scripts claude-profile.sh
+    end
+
+    if not curl -fsSL --connect-timeout 10 --max-time 30 -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" 2>/dev/null
+        _cp_die "update failed: could not download checksums"
+        rm -rf -- "$tmp"
+        return 1
+    end
+    for f in VERSION $scripts
+        if not curl -fsSL --connect-timeout 10 --max-time 60 -o "$tmp/$f" "$base/$f" 2>/dev/null
+            _cp_die "update failed: could not download $f"
+            rm -rf -- "$tmp"
+            return 1
+        end
+        if not _cp_verify_checksum "$tmp/$f" "$tmp/SHA256SUMS"
+            _cp_die "update failed: $f checksum mismatch"
+            rm -rf -- "$tmp"
+            return 1
+        end
+    end
+
+    set -l got (cat "$tmp/VERSION" | string trim)
+    if test "$got[1]" != "$latest"
+        _cp_die "update failed: downloaded VERSION ($got[1]) does not match release tag ($latest)"
+        rm -rf -- "$tmp"
+        return 1
+    end
+
+    # VERSION goes last so an interrupted update never claims the new release.
+    for f in $scripts VERSION
+        if not mv -f "$tmp/$f" "$install/$f"
+            _cp_die "update failed: could not replace $f"
+            rm -rf -- "$tmp"
+            return 1
+        end
+    end
+    rm -rf -- "$tmp"
+
+    set -l shown unknown
+    if test "$installed" != unknown
+        set shown "v$installed"
+    end
+    printf 'Updated claude-profile: %s -> v%s\n' "$shown" "$latest"
+    printf "Done. Run 'source %s' (or restart fish) to use the new version.\n" "$install/claude-profile.fish"
 end
 
 # --- claude() wrapper ---
@@ -385,6 +588,12 @@ function claude-profile --description 'Manage Claude Code profiles'
                 return 1
             end
 
+        case version
+            _cp_installed_version
+
+        case update
+            _cp_do_update $rest
+
         case help -h --help
             _cp_help
 
@@ -457,6 +666,8 @@ Commands:
     exec <name> [--] [args] Run claude with a profile once, without switching
     show [name]             Print a profile'\''s settings.json (default profile if omitted)
     edit [name]             Open a profile'\''s settings.json in $VISUAL/$EDITOR
+    version                 Show the installed version
+    update [--force]        Update to the latest release
     help, -h, --help        Show this help message
 
 The claude command automatically uses the default profile. Use
@@ -494,6 +705,9 @@ complete -c claude-profile -n __fish_use_subcommand -a 'clone copy cp' -d 'Dupli
 complete -c claude-profile -n __fish_use_subcommand -a 'exec run' -d 'Run claude with a profile once'
 complete -c claude-profile -n __fish_use_subcommand -a 'show cat' -d 'Print a profile settings.json'
 complete -c claude-profile -n __fish_use_subcommand -a edit -d 'Edit a profile settings.json'
+complete -c claude-profile -n __fish_use_subcommand -a version -d 'Show the installed version'
+complete -c claude-profile -n __fish_use_subcommand -a update -d 'Update to the latest release'
 complete -c claude-profile -n __fish_use_subcommand -a help -d 'Show help'
 complete -c claude-profile -n '__fish_seen_subcommand_from use default which delete rm rename mv clone copy cp exec run show cat edit' -a '(__cp_complete_profiles)'
 complete -c claude-profile -n '__fish_seen_subcommand_from create' -l init -d 'Write a settings.json skeleton'
+complete -c claude-profile -n '__fish_seen_subcommand_from update' -l force -d 'Reinstall even if up to date'

@@ -251,10 +251,17 @@ claude-profile update
 
 This downloads the new script and the shared `VERSION` file from the
 matching GitHub Release (not the `main` branch), verifies their SHA-256
-checksums, and only replaces your installed files once both checks pass. It
-refuses to downgrade unless you pass `--force`. After updating, restart your
-shell (or `source ~/.bashrc` / `. $PROFILE`) to pick up the new version —
-cmd.exe re-reads the file on every `call`, so no restart is needed there.
+checksums, and only replaces your installed files once every check passes. It
+refuses to downgrade unless you pass `--force`. On Linux, macOS and WSL,
+`claude-profile.sh` and `claude-profile.fish` share one install directory and
+`VERSION` file, so updating from either shell refreshes both scripts. After
+updating, restart your shell (or `source ~/.bashrc` /
+`source ~/.config/fish/config.fish` / `. $PROFILE`) to pick up the new
+version — cmd.exe re-reads the file on every `call`, so no restart is needed
+there.
+
+fish has no passive update check yet; run `claude-profile update` (or
+`claude-profile version`) from fish, or rely on the notice from bash/zsh.
 
 To disable the passive check entirely, set:
 

@@ -114,4 +114,4 @@ Use `git worktree` (via `.worktrees/`) for parallel branch work.
 
 ## When Modifying
 
-Any behavioral change must be applied to all three implementations (`claude-profile.sh`, `claude-profile.cmd`, `claude-profile-init.ps1`) plus updated in `README.md`. The install scripts (`install.sh`, `install.ps1`) reference `https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/` for download URLs.
+Any behavioral change must be applied to all four implementations (`claude-profile.sh`, `claude-profile.fish`, `claude-profile.cmd`, `claude-profile-init.ps1`) plus updated in `README.md`. A new script file also has to be added to the release assets (`.github/workflows/release.yml`, `scripts/make-release-checksums.sh`) so `claude-profile update` can fetch and verify it. The install scripts (`install.sh`, `install.ps1`) reference `https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/` for download URLs.
