@@ -931,14 +931,44 @@ set "_rx_v=!%~1!"
 if not "!_rx_v:\=!"=="!_rx_v!" goto :resolve_program_path
 if not "!_rx_v:/=!"=="!_rx_v!" goto :resolve_program_path
 if not "!_rx_v::=!"=="!_rx_v!" goto :resolve_program_path
-for %%E in (.exe .cmd .bat .com "") do (
-    if not defined _rx_bin for %%I in ("!_rx_v!%%~E") do set "_rx_bin=%%~$PATH:I"
-)
+set "_pl_name=!_rx_v!"
+call :path_lookup
+set "_rx_bin=!_pl_bin!"
 if defined _rx_bin exit /b 0
 exit /b 1
 :resolve_program_path
 set "_rx_bin=!_rx_v!"
 exit /b 0
+
+:: path_lookup -- sets _pl_bin to what typing the bare name _pl_name would
+:: run, or clears it: PATH directories in order (never the current
+:: directory), and in each one the extensions in default PATHEXT order. A
+:: name that already has one of those extensions is tried as-is first. Only
+:: .com/.exe/.bat/.cmd count, never an extensionless file. where.exe (full
+:: path) lists the PATH hits directory by directory; it sorts the hits
+:: within a directory by name, so each directory is re-checked in cmd's
+:: extension order instead.
+:path_lookup
+set "_pl_bin="
+if not defined _pl_name exit /b 1
+set "_pl_q=!_pl_name:"=!"
+if not "!_pl_q!"=="!_pl_name!" exit /b 1
+for /f "tokens=1 delims=*?" %%X in ("x!_pl_name!x") do if not "%%X"=="x!_pl_name!x" exit /b 1
+set "_pl_last="
+for /f "delims=" %%I in ('^""%SystemRoot%\System32\where.exe" "$PATH:!_pl_name!" 2^>nul^"') do (
+    if not defined _pl_bin if /i not "%%~dpI"=="!_pl_last!" (
+        set "_pl_last=%%~dpI"
+        for %%E in ("" .com .exe .bat .cmd) do (
+            if not defined _pl_bin if exist "%%~dpI!_pl_name!%%~E" if not exist "%%~dpI!_pl_name!%%~E\" (
+                for %%Y in ("%%~dpI!_pl_name!%%~E") do (
+                    for %%Z in (.com .exe .bat .cmd) do if /i "%%~xY"=="%%Z" set "_pl_bin=%%~fY"
+                )
+            )
+        )
+    )
+)
+if defined _pl_bin exit /b 0
+exit /b 1
 
 :cmd_rename
 set "_rn_old=!_a1!"
@@ -1123,7 +1153,9 @@ if defined _ex_rest set "_ex_rest= !_ex_rest!"
 :: the top): a claude.bat planted in a cloned repo must never run with this
 :: profile's CLAUDE_CONFIG_DIR (and its credentials).
 set "_ex_bin="
-for %%I in (claude.exe claude.cmd claude.bat) do if not defined _ex_bin set "_ex_bin=%%~$PATH:I"
+set "_pl_name=claude"
+call :path_lookup
+set "_ex_bin=!_pl_bin!"
 if not defined _ex_bin (
     echo claude-profile: 'claude' binary not found in PATH >&2
     exit /b 1

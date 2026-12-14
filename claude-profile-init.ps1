@@ -610,33 +610,41 @@ function Open-CPEditor {
 function Copy-CPProfileTree {
     param([string]$Source, [string]$Dest)
     New-Item -ItemType Directory -Path $Dest -ErrorAction Stop | Out-Null
-    if (-not (Test-CPIsWindows)) {
-        Copy-CPUnixMode -Source $Source -Dest $Dest
-    }
     foreach ($item in @(Get-ChildItem -LiteralPath $Source -Force -ErrorAction Stop)) {
         $to = Join-Path $Dest $item.Name
         $target = $null
-        if ($item.LinkType) {
+        # Only real links; a hard-linked file reports a LinkType too but is
+        # copied as a file.
+        if ($item.LinkType -eq 'SymbolicLink' -or $item.LinkType -eq 'Junction') {
             $target = Get-CPLinkTarget -Path $item.FullName
         }
-        if ($target -and $item.PSIsContainer) {
-            if (Test-CPIsWindows) {
-                # mklink /J, unlike New-Item -ItemType Junction, accepts a
-                # missing target, so a dangling skill link clones as-is.
-                & cmd.exe /d /c "mklink /J `"$to`" `"$target`"" *> $null
-                if ($LASTEXITCODE -ne 0) {
-                    throw "could not recreate link '$to'"
-                }
-            } elseif (-not (New-CPSkillLink -Source $target -Dest $to)) {
+        if ($target -and (Test-CPIsWindows)) {
+            # Recreate the same kind of link with the target text verbatim,
+            # as robocopy /SJ /SL does: a junction stays a junction, a
+            # directory or file symlink stays one, and a relative target
+            # stays relative to the link. mklink, unlike New-Item, also
+            # accepts a missing target, so a dangling link clones as-is.
+            $kind = if ($item.LinkType -eq 'Junction') { '/J ' } elseif ($item.PSIsContainer) { '/D ' } else { '' }
+            & cmd.exe /d /c "mklink $kind`"$to`" `"$target`"" *> $null
+            if ($LASTEXITCODE -ne 0) {
+                throw "could not recreate link '$to' (a symbolic link needs Developer Mode or administrator rights)"
+            }
+        } elseif ($target -and $item.PSIsContainer) {
+            if (-not (New-CPSkillLink -Source $target -Dest $to)) {
                 throw "could not recreate link '$to'"
             }
-        } elseif ($target -and -not (Test-CPIsWindows)) {
+        } elseif ($target) {
             New-Item -ItemType SymbolicLink -Path $to -Target $target -ErrorAction Stop | Out-Null
         } elseif ($item.PSIsContainer) {
             Copy-CPProfileTree -Source $item.FullName -Dest $to
         } else {
             Copy-Item -LiteralPath $item.FullName -Destination $to -Force -ErrorAction Stop
         }
+    }
+    # Mode last, as cp -R does: a read-only (0555) source directory must
+    # still be writable while its contents are copied in.
+    if (-not (Test-CPIsWindows)) {
+        Copy-CPUnixMode -Source $Source -Dest $Dest
     }
 }
 
@@ -813,7 +821,13 @@ function claude {
     }
     $Flags = Get-CPArrayLiteralFlags -Invocation $MyInvocation -ArgCount $args.Count
     $Forward = ConvertTo-CPNativeArgs -Arguments $args -LiteralFlags $Flags
-    & $ClaudePath @Forward
+    # Forward pipeline input ('text' | claude -p) the way a direct native
+    # call would; without it claude would read the console instead.
+    if ($MyInvocation.ExpectingInput) {
+        $input | & $ClaudePath @Forward
+    } else {
+        & $ClaudePath @Forward
+    }
 }
 
 # --- claude-profile management function ---
@@ -1382,7 +1396,11 @@ function claude-profile {
             $SavedDir = $env:CLAUDE_CONFIG_DIR
             try {
                 $env:CLAUDE_CONFIG_DIR = $ProfileDir
-                & $ClaudePath @Forward
+                if ($MyInvocation.ExpectingInput) {
+                    $input | & $ClaudePath @Forward
+                } else {
+                    & $ClaudePath @Forward
+                }
             } finally {
                 if ($null -eq $SavedDir) {
                     Remove-Item Env:\CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
