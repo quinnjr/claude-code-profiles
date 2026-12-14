@@ -663,9 +663,12 @@ function Remove-CPTreeNoFollow {
     $root = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (-not $root) { return }
     # Delete() refuses read-only entries (e.g. git objects in a repo that
-    # 'skills install' cloned), so clear the flag first. Clearing it on a
-    # link changes only the link, never its target.
-    if ($root.Attributes -band [System.IO.FileAttributes]::ReadOnly) {
+    # 'skills install' cloned), so clear the flag first. On Windows a link's
+    # attributes are its own; on Unix they describe the target and setting
+    # them chmods through the link, so links are left alone there (deleting
+    # a link never needs it).
+    $isUnixLink = $root.LinkType -and -not (Test-CPIsWindows)
+    if (-not $isUnixLink -and ($root.Attributes -band [System.IO.FileAttributes]::ReadOnly)) {
         $root.Attributes = $root.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
     }
     if ($root.LinkType -or -not $root.PSIsContainer) {

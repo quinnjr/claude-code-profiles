@@ -1,6 +1,8 @@
 @echo off
 setlocal enabledelayedexpansion
-set "_cp_nil="
+set "_CP_SELF=%~f0"
+:: A lone double quote, for comparisons in :split_args.
+set _CP_Q="
 :: Never resolve bare tool names (robocopy, curl, where, git, notepad, ...)
 :: from the current directory: cmd checks it before PATH, so a robocopy.bat
 :: planted in a cloned repo would run. claude and the editor are resolved
@@ -31,21 +33,44 @@ if errorlevel 1 set "_CP_UPDATE_INTERVAL=86400"
 
 :: --- Dispatcher ---
 call :cp_update_check
-:: Arguments are copied into variables once and only ever expanded with
-:: !var!: delayed expansion happens after cmd's parsing, so a ')' '&' or
-:: stray '"' in an argument can never close a ( ... ) block early, start
-:: a new command, or break an `if` comparison. Raw %~1 inside a block is
-:: expanded BEFORE the block is parsed, which is exactly that bug.
-:: Each argument is read with delayed expansion off (with it on, a '!' in
-:: the argument would be silently dropped, so 'create ab!' would create
-:: 'ab'), with '^' and '!' escaped. The !_cp_nil! (always undefined) at the
-:: end of the transfer makes the enabled scope undo that escaping, so the
-:: variable holds the argument exactly as typed and validation rejects it.
+:: Arguments are never read through %1..%9: those are substituted into the
+:: line BEFORE cmd parses it, so an argument like a"&cmd&"b (its quotes
+:: closing the line's own quoting) would run cmd, and a '!' or '^' would be
+:: mangled by delayed expansion. Instead %* is captured once WITHOUT a parse
+:: pass (jeb's technique: with echo on, cmd echoes a REM line verbatim, after
+:: %-expansion but before any special-character handling), read back with
+:: set /p (which never expands), and split by :split_args the way cmd splits
+:: batch parameters. Commands then use only !_aN! (delayed expansion happens
+:: after parsing, so the text can never close a block or start a command).
+set "_cp_try=0"
+:cp_args_mktemp
+set /a _cp_try+=1
+if !_cp_try! gtr 100 goto :cp_args_failed
+set "_cp_argdir=!TEMP!\cp-args-!RANDOM!!RANDOM!-!_cp_try!"
+mkdir "!_cp_argdir!" >nul 2>&1 || goto :cp_args_mktemp
+:: The REM runs in a FOR body so that echo on prints it; the variable is
+:: '#' with the value percent-hash, so FOR substitution over the captured
+:: text is the identity (see the same capture in :cmd_exec).
 setlocal disabledelayedexpansion
-set "_t0=%~1"
-if defined _t0 set "_t0=%_t0:^=^^%"
-if defined _t0 set "_t0=%_t0:!=^!%"
-endlocal & set "_a0=%_t0%!_cp_nil!"
+(
+    set "prompt=$_"
+    echo on
+    for %%# in (%%#) do rem # %*#
+    @echo off
+) > "%_cp_argdir%\raw.txt"
+endlocal
+set "_cp_raw="
+"!SystemRoot!\System32\findstr.exe" /b /c:"rem # " "!_cp_argdir!\raw.txt" > "!_cp_argdir!\line.txt" 2>nul
+if exist "!_cp_argdir!\line.txt" set /p _cp_raw=<"!_cp_argdir!\line.txt"
+rmdir /s /q "!_cp_argdir!" >nul 2>&1
+if not defined _cp_raw goto :cp_args_failed
+call :split_args
+set "_a0=!_cp_arg0!"
+goto :cp_args_done
+:cp_args_failed
+echo claude-profile: could not read the command-line arguments >&2
+exit /b 1
+:cp_args_done
 :: No arguments: launch with default profile
 if not defined _a0 goto :cmd_launch_default
 
@@ -85,27 +110,70 @@ if "!_a0:~0,1!"=="-" (
 echo claude-profile: unknown command '!_a0!'. Run 'claude-profile help' for usage. >&2
 exit /b 1
 
+:: split_args -- splits _cp_raw ("rem # <args>#" as echoed) into _cp_arg0..
+:: _cp_arg5 the way cmd splits batch parameters: separators are space, tab,
+:: ',', ';' and '=' outside double quotes, and surrounding quotes are
+:: removed as %~N would. For exec/run only the command word and profile
+:: name are needed (the rest is forwarded from exec's own capture), so it
+:: stops there instead of walking a long prompt one character at a time.
+:split_args
+for /l %%i in (0,1,5) do set "_cp_arg%%i="
+set "_sa_s=!_cp_raw:*#=!"
+:split_args_rtrim
+if not defined _sa_s goto :eof
+if "!_sa_s:~-1!"==" " (
+    set "_sa_s=!_sa_s:~0,-1!"
+    goto :split_args_rtrim
+)
+if "!_sa_s:~-1!"=="#" set "_sa_s=!_sa_s:~0,-1!"
+set "_sa_n=0"
+set "_sa_max=6"
+:split_args_skip
+if not defined _sa_s goto :eof
+set "_sa_c=!_sa_s:~0,1!"
+set "_sa_sep=0"
+for %%d in (" " "	" "," ";" "=") do if "!_sa_c!"==%%d set "_sa_sep=1"
+if "!_sa_sep!"=="1" (
+    set "_sa_s=!_sa_s:~1!"
+    goto :split_args_skip
+)
+set "_sa_tok="
+set "_sa_inq=0"
+:split_args_char
+if not defined _sa_s goto :split_args_end
+set "_sa_c=!_sa_s:~0,1!"
+if "!_sa_c!"=="!_CP_Q!" (
+    set /a "_sa_inq=1-_sa_inq"
+) else if "!_sa_inq!"=="0" (
+    for %%d in (" " "	" "," ";" "=") do if "!_sa_c!"==%%d goto :split_args_end
+)
+set "_sa_tok=!_sa_tok!!_sa_c!"
+set "_sa_s=!_sa_s:~1!"
+goto :split_args_char
+:split_args_end
+if "!_sa_tok:~0,1!"=="!_CP_Q!" (
+    set "_sa_tok=!_sa_tok:~1!"
+    if "!_sa_tok:~-1!"=="!_CP_Q!" set "_sa_tok=!_sa_tok:~0,-1!"
+)
+set "_cp_arg!_sa_n!=!_sa_tok!"
+set /a _sa_n+=1
+if "!_sa_n!"=="1" (
+    if "!_sa_tok!"=="exec" set "_sa_max=2"
+    if "!_sa_tok!"=="run" set "_sa_max=2"
+)
+if !_sa_n! lss !_sa_max! goto :split_args_skip
+goto :eof
+
 :: --- Dispatch helpers (shift then jump) ---
 
-:: dispatch_shift -- drops the command word, captures the remaining
-:: arguments as _a1.._a4 (see the note at the top), and jumps to
+:: dispatch_shift -- sets _a1.._a4 to the arguments after the command word
+:: (split from the raw capture, see the note at the top) and jumps to
 :: _cp_target. Commands use !_aN!, never a raw %~N.
 :dispatch_shift
-shift
-setlocal disabledelayedexpansion
-set "_t0=%~1"
-if defined _t0 set "_t0=%_t0:^=^^%"
-if defined _t0 set "_t0=%_t0:!=^!%"
-set "_t1=%~2"
-if defined _t1 set "_t1=%_t1:^=^^%"
-if defined _t1 set "_t1=%_t1:!=^!%"
-set "_t2=%~3"
-if defined _t2 set "_t2=%_t2:^=^^%"
-if defined _t2 set "_t2=%_t2:!=^!%"
-set "_t3=%~4"
-if defined _t3 set "_t3=%_t3:^=^^%"
-if defined _t3 set "_t3=%_t3:!=^!%"
-endlocal & set "_a1=%_t0%!_cp_nil!" & set "_a2=%_t1%!_cp_nil!" & set "_a3=%_t2%!_cp_nil!" & set "_a4=%_t3%!_cp_nil!"
+set "_a1=!_cp_arg1!"
+set "_a2=!_cp_arg2!"
+set "_a3=!_cp_arg3!"
+set "_a4=!_cp_arg4!"
 goto :!_cp_target!
 
 :dispatch_create
@@ -518,27 +586,27 @@ if errorlevel 1 (
 )
 goto :eof
 
-:: get_link_target <parent-dir> <entry-name> -> sets _lt_target to the link
+:: get_link_target (dir in _gl_dir, entry name in _gl_name) -> sets _lt_target to the link
 :: target shown by `dir /AL` (empty when the entry is not a link). Names are
 :: validated (no spaces or brackets), so " name [" is an exact-entry match.
 :get_link_target
 set "_lt_target="
-for /f "usebackq tokens=*" %%L in (`dir /AL "%~1" 2^>nul ^| findstr /C:" %~2 [" 2^>nul`) do (
+for /f "usebackq tokens=*" %%L in (`dir /AL "!_gl_dir!" 2^>nul ^| findstr /C:" !_gl_name! [" 2^>nul`) do (
     set "_lt_line=%%L"
     set "_lt_target=!_lt_line:*[=!"
     if "!_lt_target:~-1!"=="]" set "_lt_target=!_lt_target:~0,-1!"
 )
 goto :eof
 
-:: read_manifest <path> -> sets _mf_list to a space-delimited list of the
+:: read_manifest (path in _rm_file) -> sets _mf_list to a space-delimited list of the
 :: valid skill names (with leading/trailing spaces for membership tests).
 :: Blank lines and # comments are skipped; invalid names warn and are
 :: skipped so one bad line never fails a whole sync.
 :read_manifest
 call :capture_cr
 set "_mf_list= "
-if not exist "%~1" goto :eof
-for /f "usebackq eol=# tokens=* delims=	 " %%L in ("%~1") do (
+if not exist "!_rm_file!" goto :eof
+for /f "usebackq eol=# tokens=* delims=	 " %%L in ("!_rm_file!") do (
     set "_mf_line=%%L"
     call :trim_manifest_line
     if defined _mf_line (
@@ -578,12 +646,13 @@ for /d %%d in ("!DATA_DIR!\skills\*") do (
 )
 goto :eof
 
-:: desired_skills <profile-dir> -> sets _ds_list to the space-delimited
+:: desired_skills (profile dir in _ds_pdir) -> sets _ds_list to the space-delimited
 :: desired skill set: the manifest names when skills.conf exists, every
 :: pool skill otherwise.
 :desired_skills
-if exist "%~1\skills.conf" (
-    call :read_manifest "%~1\skills.conf"
+if exist "!_ds_pdir!\skills.conf" (
+    set "_rm_file=!_ds_pdir!\skills.conf"
+    call :read_manifest
     set "_ds_list=!_mf_list!"
 ) else (
     call :pool_skills
@@ -659,7 +728,8 @@ if exist "!_sy_pdir!\skills.conf" (
         exit /b 1
     )
 )
-call :desired_skills "!_sy_pdir!"
+set "_ds_pdir=!_sy_pdir!"
+call :desired_skills
 if not exist "!_sy_sdir!\" mkdir "!_sy_sdir!" >nul 2>&1
 if not exist "!_sy_sdir!\" (
     echo claude-profile: cannot create !_sy_sdir! >&2
@@ -668,7 +738,9 @@ if not exist "!_sy_sdir!\" (
 
 :: Pass 1: drop managed junctions that are dangling or no longer desired.
 for /f "usebackq delims=" %%e in (`dir /AL /B "!_sy_sdir!" 2^>nul`) do (
-    call :get_link_target "!_sy_sdir!" "%%e"
+    set "_gl_dir=!_sy_sdir!"
+    set "_gl_name=%%e"
+    call :get_link_target
     if /i "!_lt_target!"=="!_sy_pool!\%%e" (
         set "_sy_keep=1"
         if "!_ds_list: %%e =!"=="!_ds_list!" set "_sy_keep=0"
@@ -685,7 +757,9 @@ for %%n in (!_ds_list!) do (
     if not exist "!_sy_pool!\%%n\" (
         echo claude-profile: skill '%%n' is not in the pool ^(or its source is gone^); skipping >&2
     ) else if exist "!_sy_sdir!\%%n" (
-        call :get_link_target "!_sy_sdir!" "%%n"
+        set "_gl_dir=!_sy_sdir!"
+        set "_gl_name=%%n"
+        call :get_link_target
         if /i not "!_lt_target!"=="!_sy_pool!\%%n" (
             echo claude-profile: skill '%%n': unmanaged entry already at !_sy_sdir!\%%n; skipping >&2
         )
@@ -728,15 +802,15 @@ goto :find_dotfile_loop
 :: needs it) so the common command paths don't pay for the copy.
 :capture_cr
 if defined _CP_CR goto :eof
-for /f %%a in ('copy /Z "%~f0" nul') do set "_CP_CR=%%a"
+for /f %%a in ('copy /Z "!_CP_SELF!" nul') do set "_CP_CR=%%a"
 goto :eof
 
-:: read_dotfile <path> -> sets _rd_name to the first non-empty, non-comment
+:: read_dotfile (path in _rd_file) -> sets _rd_name to the first non-empty, non-comment
 :: line, with surrounding whitespace and any trailing CR stripped.
 :read_dotfile
 call :capture_cr
 set "_rd_name="
-for /f "usebackq eol=# tokens=* delims=	 " %%L in ("%~1") do (
+for /f "usebackq eol=# tokens=* delims=	 " %%L in ("!_rd_file!") do (
     if not defined _rd_name set "_rd_name=%%L"
 )
 if not defined _rd_name goto :eof
@@ -756,7 +830,8 @@ set "_dl_file="
 call :find_dotfile
 if not defined _fd_result goto :eof
 set "_dl_file=!_fd_result!"
-call :read_dotfile "!_dl_file!"
+set "_rd_file=!_dl_file!"
+call :read_dotfile
 if not defined _rd_name (
     echo claude-profile: ignoring !_dl_file!: no profile name in file >&2
     goto :eof
@@ -835,16 +910,14 @@ exit /b 0
 :cmd_create
 set "_cc_init=0"
 set "_cc_name="
+set "_cc_i=0"
 :cmd_create_args
-setlocal disabledelayedexpansion
-set "_t0=%~1"
-if defined _t0 set "_t0=%_t0:^=^^%"
-if defined _t0 set "_t0=%_t0:!=^!%"
-endlocal & set "_cc_arg=%_t0%!_cp_nil!"
+set /a _cc_i+=1
+set "_cc_arg="
+for %%i in (!_cc_i!) do set "_cc_arg=!_cp_arg%%i!"
 if not defined _cc_arg goto :cmd_create_parsed
 if "!_cc_arg!"=="--init" (
     set "_cc_init=1"
-    shift
     goto :cmd_create_args
 )
 if "!_cc_arg:~0,1!"=="-" (
@@ -856,7 +929,6 @@ if defined _cc_name (
     exit /b 1
 )
 set "_cc_name=!_cc_arg!"
-shift
 goto :cmd_create_args
 
 :cmd_create_parsed
@@ -882,7 +954,8 @@ set "_sk_pool=!DATA_DIR!\skills"
 if exist "!DATA_DIR!\skills\" call :sync_profile "!_cc_name!"
 if "!_cc_init!"=="0" exit /b 0
 set "_cc_settings=!_cc_dir!\settings.json"
-call :write_skeleton "!_cc_settings!"
+set "_ws_path=!_cc_settings!"
+call :write_skeleton
 echo Config skeleton written to: !_cc_settings!
 echo Tip: remove "ANTHROPIC_BASE_URL" if using the default Anthropic endpoint.
 :: Only an explicitly configured editor opens here; the notepad fallback is
@@ -892,15 +965,16 @@ if defined EDITOR goto :cmd_create_edit
 exit /b 0
 
 :cmd_create_edit
-call :open_editor "!_cc_settings!"
+set "_oe_path=!_cc_settings!"
+call :open_editor
 exit /b 0
 
 :: --- Settings helpers (create --init, show, edit) ---
 
-:: write_skeleton <path> -- writes the settings.json skeleton shared with the
+:: write_skeleton (path in _ws_path) -- writes the settings.json skeleton shared with the
 :: sh, fish, and PowerShell versions (CRLF here, otherwise identical).
 :write_skeleton
-> "%~1" (
+> "!_ws_path!" (
 echo {
 echo   "env": {
 echo     "ANTHROPIC_API_KEY": "YOUR_API_KEY_HERE",
@@ -927,10 +1001,8 @@ echo }
 )
 exit /b 0
 
-:: open_editor <path> -- %VISUAL%, else %EDITOR%, else notepad. 'call' lets
-:: a .cmd/.bat editor shim (e.g. code.cmd) return here afterwards.
+:: open_editor (path in _oe_path) -- %VISUAL%, else %EDITOR%, else notepad.
 :open_editor
-set "_oe_path=%~1"
 set "_oe_cmd=notepad.exe"
 if defined EDITOR set "_oe_cmd=!EDITOR!"
 if defined VISUAL set "_oe_cmd=!VISUAL!"
@@ -941,7 +1013,15 @@ if errorlevel 1 (
 )
 setlocal
 set "NoDefaultCurrentDirectoryInExePath=!_CP_CALLER_NODEF!"
-call "!_rx_bin!" "!_oe_path!"
+for %%X in ("!_rx_bin!") do set "_oe_ext=%%~xX"
+if /i "!_oe_ext!"==".cmd" goto :open_editor_batch
+if /i "!_oe_ext!"==".bat" goto :open_editor_batch
+"!_rx_bin!" "!_oe_path!"
+endlocal & exit /b %errorlevel%
+:open_editor_batch
+:: A batch editor (code.cmd) runs in a child cmd so that it returns here.
+:: 'call' would do that too, but it doubles every caret in the path.
+"!SystemRoot!\System32\cmd.exe" /d /c ""!_rx_bin!" "!_oe_path!""
 endlocal & exit /b %errorlevel%
 
 :: resolve_program <var-name> -> sets _rx_bin to the full path of the program
@@ -1195,8 +1275,8 @@ if "!_ex_all:~-1!"==" " (
     goto :cmd_exec_rtrim
 )
 if "!_ex_all:~-1!"=="#" set "_ex_all=!_ex_all:~0,-1!"
-set "_ex_rest=!_ex_all:*%0=!"
-set "_ex_rest=!_ex_rest:*%1=!"
+for %%S in ("!_a0!") do set "_ex_rest=!_ex_all:*%%~S=!"
+for %%S in ("!_a1!") do set "_ex_rest=!_ex_rest:*%%~S=!"
 :: Drop an optional -- separator. Checked on the captured text with !var!
 :: only: comparing a raw %~2 breaks on an argument with an odd number of
 :: quotes.
@@ -1278,10 +1358,12 @@ exit /b 0
 
 :cmd_edit_open
 if not exist "!_sh_settings!" (
-    call :write_skeleton "!_sh_settings!"
+    set "_ws_path=!_sh_settings!"
+    call :write_skeleton
     echo Created config skeleton: !_sh_settings!
 )
-call :open_editor "!_sh_settings!"
+set "_oe_path=!_sh_settings!"
+call :open_editor
 exit /b !errorlevel!
 
 :cmd_list
@@ -1312,7 +1394,8 @@ for /d %%d in ("!DATA_DIR!\*") do (
         set "_cl_name=%%~nxd"
         set "_cl_note="
         if exist "%%d\skills.conf" (
-            call :read_manifest "%%d\skills.conf"
+            set "_rm_file=%%d\skills.conf"
+            call :read_manifest
             call :count_manifest
             set "_cl_note= [skills: !_mf_count!/!_pl_count!]"
         )
@@ -1367,9 +1450,9 @@ echo !_cv_installed!
 exit /b 0
 
 :verify_checksum
-:: verify_checksum <file> <sums-file> -> errorlevel 0 on match, 1 otherwise
-set "_vc_file=%~1"
-set "_vc_sums=%~2"
+:: verify_checksum (file in _vc_file, sums file in _vc_sums) -> errorlevel 0
+:: on match, 1 otherwise. Paths are passed in variables, never as call
+:: arguments: 'call' doubles carets and re-expands percent signs in them.
 for %%F in ("!_vc_file!") do set "_vc_name=%%~nxF"
 set "_vc_actual="
 for /f "skip=1 tokens=* delims=" %%h in ('certutil -hashfile "!_vc_file!" SHA256 2^>nul') do (
@@ -1474,12 +1557,16 @@ if not exist "!_cu_tmpdir!\claude-profile.cmd" (
     goto :update_fail_cleanup
 )
 
-call :verify_checksum "!_cu_tmpdir!\VERSION" "!_cu_tmpdir!\SHA256SUMS"
+set "_vc_file=!_cu_tmpdir!\VERSION"
+set "_vc_sums=!_cu_tmpdir!\SHA256SUMS"
+call :verify_checksum
 if errorlevel 1 (
     echo claude-profile: update failed: VERSION checksum mismatch >&2
     goto :update_fail_cleanup
 )
-call :verify_checksum "!_cu_tmpdir!\claude-profile.cmd" "!_cu_tmpdir!\SHA256SUMS"
+set "_vc_file=!_cu_tmpdir!\claude-profile.cmd"
+set "_vc_sums=!_cu_tmpdir!\SHA256SUMS"
+call :verify_checksum
 if errorlevel 1 (
     echo claude-profile: update failed: claude-profile.cmd checksum mismatch >&2
     goto :update_fail_cleanup
@@ -1737,7 +1824,8 @@ if "!_sk_islink!"=="1" (
 )
 for /d %%d in ("!DATA_DIR!\*") do (
     if /i not "%%~nxd"=="skills" if exist "%%d\skills.conf" (
-        call :read_manifest "%%d\skills.conf"
+        set "_rm_file=%%d\skills.conf"
+        call :read_manifest
         call :warn_manifest_reference "%%~nxd"
     )
 )
@@ -2004,7 +2092,8 @@ if exist "!_sk_pdir!\skills.conf" (
     echo Profile '!_sp_name!': no skills.conf ^(all pool skills^)
 )
 echo Skill pool: !_sk_pool!
-call :desired_skills "!_sk_pdir!"
+set "_ds_pdir=!_sk_pdir!"
+call :desired_skills
 set "_sk_found=0"
 for /d %%d in ("!_sk_pool!\*") do (
     set "_sk_found=1"
@@ -2012,7 +2101,9 @@ for /d %%d in ("!_sk_pool!\*") do (
     if not exist "!_sk_pool!\%%~nxd\" (
         set "_sk_status=dangling (target missing)"
     ) else if exist "!_sk_pdir!\skills\%%~nxd" (
-        call :get_link_target "!_sk_pdir!\skills" "%%~nxd"
+        set "_gl_dir=!_sk_pdir!\skills"
+        set "_gl_name=%%~nxd"
+        call :get_link_target
         if /i "!_lt_target!"=="!_sk_pool!\%%~nxd" (
             set "_sk_status=linked"
         ) else (
