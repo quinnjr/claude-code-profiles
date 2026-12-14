@@ -1290,7 +1290,13 @@ function claude-profile {
                 } elseif ($CaseOnly) {
                     # Move-Item refuses a case-only rename; go via a temp name,
                     # and put it back rather than strand it there on failure.
-                    $TmpDir = Join-Path $DataDir ".rename-$PID"
+                    # The temporary name must not exist: Move-Item would put
+                    # the profile INSIDE an existing directory of that name.
+                    $TmpN = 0
+                    do {
+                        $TmpN++
+                        $TmpDir = Join-Path $DataDir ".rename-$PID-$TmpN"
+                    } while (Test-Path -LiteralPath $TmpDir)
                     Move-Item -LiteralPath $OldDir -Destination $TmpDir -ErrorAction Stop
                     try {
                         Move-Item -LiteralPath $TmpDir -Destination $NewDir -ErrorAction Stop

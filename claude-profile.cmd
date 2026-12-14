@@ -1027,8 +1027,18 @@ if "!_rn_caseonly!"=="0" if exist "!_rn_new_dir!" (
     echo claude-profile: profile '!_rn_new!' already exists >&2
     exit /b 1
 )
+:: The temporary name must not exist: move would put the profile INSIDE an
+:: existing directory of that name.
+set "_rn_tmp_dir="
+set "_rn_try=0"
+if "!_rn_caseonly!"=="0" goto :cmd_rename_tmp_done
+:cmd_rename_tmp_pick
+set /a _rn_try+=1
+if !_rn_try! gtr 100 goto :cmd_rename_failed
+set "_rn_tmp_dir=!DATA_DIR!\.rename-!RANDOM!-!_rn_try!"
+if exist "!_rn_tmp_dir!" goto :cmd_rename_tmp_pick
+:cmd_rename_tmp_done
 if "!_rn_caseonly!"=="1" (
-    set "_rn_tmp_dir=%DATA_DIR%\.rename-!RANDOM!"
     move "!_rn_old_dir!" "!_rn_tmp_dir!" >nul 2>&1
     if errorlevel 1 goto :cmd_rename_failed
     move "!_rn_tmp_dir!" "!_rn_new_dir!" >nul 2>&1
@@ -1550,14 +1560,17 @@ set "_rp_name=!_a1!"
 set "_vn_name=!_rp_name!"
 call :validate_name
 if errorlevel 1 exit /b 1
-set "_rp_dir=%DATA_DIR%\!_rp_name!"
+set "_rp_dir=!DATA_DIR!\!_rp_name!"
 if not exist "!_rp_dir!\" (
     echo claude-profile: profile '!_rp_name!' does not exist. Create it with: claude-profile create !_rp_name! >&2
     exit /b 1
 )
 
-:: Set CLAUDE_CONFIG_DIR for the calling session (requires 'call' prefix)
-endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%" & echo Switched to profile: %_rp_name%
+:: Set CLAUDE_CONFIG_DIR for the calling session (requires 'call' prefix).
+:: The message is printed first, with !var!: on the endlocal line a
+:: %-expanded name or path would be parsed as commands ('&' in a folder).
+echo Switched to profile: !_rp_name!
+endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%"
 exit /b 0
 
 :cmd_delete
@@ -2015,22 +2028,27 @@ if "!_rp_name!"=="" (
     echo claude-profile: default profile file is empty. Set one with: claude-profile default ^<name^> >&2
     exit /b 1
 )
-set "_rp_dir=%DATA_DIR%\!_rp_name!"
+set "_vn_name=!_rp_name!"
+call :validate_name
+if errorlevel 1 exit /b 1
+set "_rp_dir=!DATA_DIR!\!_rp_name!"
 if not exist "!_rp_dir!\" (
     echo claude-profile: profile '!_rp_name!' does not exist. Create it with: claude-profile create !_rp_name! >&2
     exit /b 1
 )
 
-:: Set CLAUDE_CONFIG_DIR for the calling session (requires 'call' prefix)
-endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%" & echo Switched to profile: %_rp_name% (default)
+:: Set CLAUDE_CONFIG_DIR for the calling session (requires 'call' prefix).
+:: The message is printed first, with !var!: on the endlocal line a
+:: %-expanded name or path would be parsed as commands ('&' in a folder).
+echo Switched to profile: !_rp_name! ^(default^)
+endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%"
 exit /b 0
 
 :launch_dotfile
 :: Kept out of the `if defined` block above: `endlocal & set VAR=%...%`
 :: relies on percent-expansion happening after the preceding set lines have
 :: run, which a parenthesised block would break.
-set "_rp_name=%_dl_name%"
-set "_rp_dir=%DATA_DIR%\%_dl_name%"
-set "_rp_src=%_dl_file%"
-endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%" & echo Switched to profile: %_rp_name% (from %_rp_src%)
+set "_rp_dir=!DATA_DIR!\!_dl_name!"
+echo Switched to profile: !_dl_name! ^(from !_dl_file!^)
+endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%"
 exit /b 0
