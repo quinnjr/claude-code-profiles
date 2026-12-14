@@ -14,9 +14,11 @@ set "_CP_REPO_API=https://api.github.com/repos/quinnjr/claude-code-profiles"
 if defined CLAUDE_PROFILE_UPDATE_API_BASE set "_CP_REPO_API=%CLAUDE_PROFILE_UPDATE_API_BASE%"
 set "_CP_ASSET_BASE=https://github.com/quinnjr/claude-code-profiles/releases/download"
 if defined CLAUDE_PROFILE_UPDATE_ASSET_BASE set "_CP_ASSET_BASE=%CLAUDE_PROFILE_UPDATE_ASSET_BASE%"
+set "_CP_NAME_CHARS=ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"
 set "_CP_UPDATE_INTERVAL=86400"
 if defined CLAUDE_PROFILE_UPDATE_CHECK_INTERVAL set "_CP_UPDATE_INTERVAL=%CLAUDE_PROFILE_UPDATE_CHECK_INTERVAL%"
-echo %_CP_UPDATE_INTERVAL%| findstr /R "^[0-9][0-9]*$" >nul 2>&1 || set "_CP_UPDATE_INTERVAL=86400"
+call :chars_ok _CP_UPDATE_INTERVAL "0123456789"
+if errorlevel 1 set "_CP_UPDATE_INTERVAL=86400"
 
 :: --- Dispatcher ---
 call :cp_update_check
@@ -142,7 +144,7 @@ set "_etv_raw=!_etv_raw:"=!"
 set "_etv_raw=!_etv_raw: =!"
 set "_etv_raw=!_etv_raw:,=!"
 if "!_etv_raw:~0,1!"=="v" set "_etv_raw=!_etv_raw:~1!"
-echo !_etv_raw!| findstr /R "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul 2>&1
+call :is_semver _etv_raw
 if not errorlevel 1 set "_cp_tag_version=!_etv_raw!"
 goto :eof
 
@@ -191,7 +193,7 @@ set "_wcf_now=%~1"
 set "_wcf_marker=%_CP_INSTALL_DIR%\.update-check-diag"
 set "_wcf_last=0"
 if exist "!_wcf_marker!" set /p _wcf_last=<"!_wcf_marker!"
-echo !_wcf_last!| findstr /R "^[0-9][0-9]*$" >nul 2>&1
+call :chars_ok _wcf_last "0123456789"
 if errorlevel 1 set "_wcf_last=0"
 set /a _wcf_elapsed=_wcf_now-_wcf_last
 if !_wcf_elapsed! geq !_CP_UPDATE_INTERVAL! (
@@ -292,7 +294,7 @@ if "!_cpu_notified!"=="0" if not "!_cpu_ver!"=="unknown" (
     if exist "%_CP_VERSION_FILE%" set /p _cpu_installed=<"%_CP_VERSION_FILE%"
     if "!_cpu_installed!"=="" set "_cpu_installed=unknown"
     if not "!_cpu_installed!"=="unknown" (
-        echo !_cpu_installed!| findstr /R "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul 2>&1
+        call :is_semver _cpu_installed
         if errorlevel 1 set "_cpu_installed=unknown"
     )
     call :version_lt "!_cpu_installed!" "!_cpu_ver!"
@@ -374,7 +376,7 @@ exit /b 0
 :validate_name
 
 :: Check empty
-if "%_vn_name%"=="" (
+if not defined _vn_name (
     echo claude-profile: profile name must not be empty >&2
     exit /b 1
 )
@@ -384,21 +386,22 @@ if "!_vn_name:~0,1!"=="." (
     echo claude-profile: invalid profile name '!_vn_name!': must not start with '.' >&2
     exit /b 1
 )
-echo !_vn_name!| findstr /L /C:".." >nul 2>&1 && (
+if not "!_vn_name:..=!"=="!_vn_name!" (
     echo claude-profile: invalid profile name '!_vn_name!': must not contain '..' >&2
     exit /b 1
 )
-echo !_vn_name!| findstr /L /C:"/" >nul 2>&1 && (
+if not "!_vn_name:/=!"=="!_vn_name!" (
     echo claude-profile: invalid profile name '!_vn_name!': must not contain '/' >&2
     exit /b 1
 )
-echo !_vn_name!| findstr /R "[\\]" >nul 2>&1 && (
+if not "!_vn_name:\=!"=="!_vn_name!" (
     echo claude-profile: invalid profile name '!_vn_name!': must not contain '\' >&2
     exit /b 1
 )
 
 :: Check only valid characters (letters, digits, hyphens, underscores)
-echo !_vn_name!| findstr /R "^[a-zA-Z0-9_-][a-zA-Z0-9_-]*$" >nul 2>&1 || (
+call :chars_ok _vn_name "%_CP_NAME_CHARS%"
+if errorlevel 1 (
     echo claude-profile: invalid profile name '!_vn_name!': use only letters, digits, hyphens, underscores >&2
     exit /b 1
 )
@@ -410,6 +413,43 @@ if /i "!_vn_name!"=="skills" (
 )
 
 goto :eof
+
+:: chars_ok <var-name> <allowed-chars> -> errorlevel 0 when the variable is
+:: non-empty and uses only <allowed-chars>. Never pipe or echo untrusted text
+:: to test it: `echo !x!| findstr` re-parses the left side in a child cmd,
+:: so a value like "a&calc" (e.g. from a cloned repo's .claude-profile)
+:: would run calc, and `echo on`/`echo off` toggle echo instead of printing.
+:: for /f with the allowed set as delimiters yields a token only when some
+:: other character is present. The value is prefixed with an allowed
+:: character so it can never start with for /f's ';' comment marker, and
+:: ';' itself is checked separately because it would end the line.
+:chars_ok
+setlocal enabledelayedexpansion
+set "_co_v=!%~1!"
+set "_co_a=%~2"
+if not defined _co_v exit /b 1
+if not "!_co_v:;=!"=="!_co_v!" exit /b 1
+for /f "delims=%~2" %%c in ("!_co_a:~0,1!!_co_v!") do exit /b 1
+exit /b 0
+
+:: is_semver <var-name> -> errorlevel 0 when the value is exactly N.N.N.
+:is_semver
+setlocal enabledelayedexpansion
+call :chars_ok %~1 "0123456789."
+if errorlevel 1 exit /b 1
+set "_sv=!%~1!"
+if "!_sv:~0,1!"=="." exit /b 1
+if "!_sv:~-1!"=="." exit /b 1
+if not "!_sv:..=!"=="!_sv!" exit /b 1
+:: Leading, trailing, and doubled dots are rejected above, so for /f sees
+:: every part; exactly three means N.N.N. (A plain `for %%p in (!x!)` would
+:: not work: delayed expansion happens after FOR splits its list.)
+set "_sv_ok=0"
+for /f "tokens=1-4 delims=." %%a in ("!_sv!") do (
+    if not "%%c"=="" if "%%d"=="" set "_sv_ok=1"
+)
+if "!_sv_ok!"=="1" exit /b 0
+exit /b 1
 
 :: --- Skill pool helpers ---
 ::
@@ -423,12 +463,13 @@ goto :eof
 
 :: validate_skill_name -- expects the name in %_vs_name%, errorlevel 1 on failure
 :validate_skill_name
-if "%_vs_name%"=="" (
+if not defined _vs_name (
     echo claude-profile: skill name must not be empty >&2
     exit /b 1
 )
-echo !_vs_name!| findstr /R "^[a-zA-Z0-9_-][a-zA-Z0-9_-]*$" >nul 2>&1 || (
-    echo claude-profile: invalid skill name '%_vs_name%': use only letters, digits, hyphens, underscores >&2
+call :chars_ok _vs_name "%_CP_NAME_CHARS%"
+if errorlevel 1 (
+    echo claude-profile: invalid skill name '!_vs_name!': use only letters, digits, hyphens, underscores >&2
     exit /b 1
 )
 goto :eof
@@ -457,7 +498,7 @@ for /f "usebackq eol=# tokens=* delims=	 " %%L in ("%~1") do (
     set "_mf_line=%%L"
     call :trim_manifest_line
     if defined _mf_line (
-        echo !_mf_line!| findstr /R "^[a-zA-Z0-9_-][a-zA-Z0-9_-]*$" >nul 2>&1
+        call :chars_ok _mf_line "%_CP_NAME_CHARS%"
         if not errorlevel 1 (
             set "_mf_list=!_mf_list!!_mf_line! "
         ) else (
@@ -872,11 +913,22 @@ if not exist "!_rn_old_dir!\" (
     echo claude-profile: profile '!_rn_old!' does not exist >&2
     exit /b 1
 )
-if exist "!_rn_new_dir!" (
+:: Windows names are case-insensitive: 'rename work Work' targets the same
+:: directory, so it is a case change, not a collision. move refuses a
+:: case-only rename, so go through a temporary name.
+set "_rn_caseonly=0"
+if /i "!_rn_old!"=="!_rn_new!" if not "!_rn_old!"=="!_rn_new!" set "_rn_caseonly=1"
+if "!_rn_caseonly!"=="0" if exist "!_rn_new_dir!" (
     echo claude-profile: profile '!_rn_new!' already exists >&2
     exit /b 1
 )
-move "!_rn_old_dir!" "!_rn_new_dir!" >nul 2>&1
+if "!_rn_caseonly!"=="1" (
+    set "_rn_tmp_dir=%DATA_DIR%\.rename-!RANDOM!"
+    move "!_rn_old_dir!" "!_rn_tmp_dir!" >nul 2>&1
+    move "!_rn_tmp_dir!" "!_rn_new_dir!" >nul 2>&1
+) else (
+    move "!_rn_old_dir!" "!_rn_new_dir!" >nul 2>&1
+)
 if not exist "!_rn_new_dir!\" (
     echo claude-profile: could not rename profile '!_rn_old!' >&2
     exit /b 1
@@ -885,7 +937,7 @@ echo Renamed profile: !_rn_old! -^> !_rn_new!
 :: Follow the rename through the default and active pointers.
 set "_rn_cur="
 if exist "%DEFAULT_FILE%" set /p _rn_cur=<"%DEFAULT_FILE%"
-if "!_rn_cur!"=="!_rn_old!" (
+if /i "!_rn_cur!"=="!_rn_old!" (
     <nul set /p "=!_rn_new!" >"%DEFAULT_FILE%"
     echo Updated default profile to: !_rn_new!
 )
@@ -929,6 +981,9 @@ if exist "!_cn_dst_dir!" (
 :: targets, so managed links stay managed. Exit codes 8+ mean failure.
 robocopy "!_cn_src_dir!" "!_cn_dst_dir!" /E /SJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP >nul 2>&1
 if errorlevel 8 (
+    rem Drop the partial copy. rmdir /s removes junctions without
+    rem following them, so skill sources are never touched.
+    rmdir /s /q "!_cn_dst_dir!" >nul 2>&1
     echo claude-profile: could not clone profile '!_cn_src!' >&2
     exit /b 1
 )
@@ -970,9 +1025,18 @@ if "%~2"=="--" set "_ex_rest=!_ex_rest:*--=!"
 :: it and would strip '!' and '^' from the args. No 'call' on claude: it
 :: would re-expand '%'. A claude.cmd shim therefore replaces this script,
 :: which only ends it, with claude's exit code.
+:: Resolve claude from PATH only. A bare 'claude' would also search the
+:: current directory, so a claude.bat planted in a cloned repo would run
+:: with this profile's CLAUDE_CONFIG_DIR (and its credentials).
+set "_ex_bin="
+for %%I in (claude.exe claude.cmd claude.bat) do if not defined _ex_bin set "_ex_bin=%%~$PATH:I"
+if not defined _ex_bin (
+    echo claude-profile: 'claude' binary not found in PATH >&2
+    exit /b 1
+)
 set "CLAUDE_CONFIG_DIR=!_ex_dir!"
 setlocal disabledelayedexpansion
-claude%_ex_rest%
+"%_ex_bin%"%_ex_rest%
 exit /b %errorlevel%
 
 :cmd_show
@@ -1053,7 +1117,7 @@ for /d %%d in ("%DATA_DIR%\*") do (
         if "!_cl_isdef!!_cl_isact!"=="11" echo ^>* !_cl_name! ^(default, active^)!_cl_note!
         if "!_cl_isdef!!_cl_isact!"=="10" echo  * !_cl_name! ^(default^)!_cl_note!
         if "!_cl_isdef!!_cl_isact!"=="01" echo ^>  !_cl_name! ^(active^)!_cl_note!
-        if "!_cl_isdef!!_cl_isact!"=="00" echo    !_cl_name!!_cl_note!
+        if "!_cl_isdef!!_cl_isact!"=="00" echo(   !_cl_name!!_cl_note!
     )
 )
 
@@ -1104,16 +1168,18 @@ for %%F in ("!_vc_file!") do set "_vc_name=%%~nxF"
 set "_vc_actual="
 for /f "skip=1 tokens=* delims=" %%h in ('certutil -hashfile "!_vc_file!" SHA256 2^>nul') do (
     if not defined _vc_actual (
-        echo %%h | findstr /R "^[0-9A-Fa-f][0-9A-Fa-f]*$" >nul 2>&1
+        set "_vc_line=%%h"
+        call :chars_ok _vc_line "0123456789abcdefABCDEF"
         if not errorlevel 1 set "_vc_actual=%%h"
     )
 )
+:: SHA256SUMS lines are "<hash>  <name>" (or "<hash> *<name>"). Match the
+:: name field exactly; FOR variables are never re-parsed as commands.
 set "_vc_expected="
-for /f "usebackq delims=" %%L in ("!_vc_sums!") do (
-    echo %%L | findstr /C:"!_vc_name!" >nul 2>&1
-    if not errorlevel 1 (
-        for /f "tokens=1" %%h in ("%%L") do set "_vc_expected=%%h"
-    )
+for /f "usebackq tokens=1,2" %%h in ("!_vc_sums!") do (
+    set "_vc_entry=%%i"
+    if "!_vc_entry:~0,1!"=="*" set "_vc_entry=!_vc_entry:~1!"
+    if /i "!_vc_entry!"=="!_vc_name!" set "_vc_expected=%%h"
 )
 if not defined _vc_expected exit /b 1
 if not defined _vc_actual exit /b 1
@@ -1159,7 +1225,7 @@ if "!_cu_installed!"=="" set "_cu_installed=unknown"
 :: file would otherwise silently mis-compare (version_lt's undefined-segment
 :: bug, also fixed in Task 7) instead of honestly falling back to "unknown".
 if not "!_cu_installed!"=="unknown" (
-    echo !_cu_installed!| findstr /R "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$" >nul 2>&1
+    call :is_semver _cu_installed
     if errorlevel 1 set "_cu_installed=unknown"
 )
 
@@ -1223,23 +1289,29 @@ if not "!_cu_downloaded_version!"=="!_cu_latest!" (
 :: Proactive fix (learned from Task 8's unchecked-second-mv fix, commit
 :: 8cf1fca): both moves are now checked; a failure on either one cleans
 :: up and reports an error rather than silently reporting success.
-move /y "!_cu_tmpdir!\claude-profile.cmd" "%_CP_INSTALL_DIR%\claude-profile.cmd" >nul 2>&1
-if errorlevel 1 (
-    echo claude-profile: update failed: could not replace claude-profile.cmd >&2
-    goto :update_fail_cleanup
-)
-move /y "!_cu_tmpdir!\VERSION" "%_CP_VERSION_FILE%" >nul 2>&1
-if errorlevel 1 (
-    echo claude-profile: update failed: could not replace VERSION >&2
-    goto :update_fail_cleanup
-)
-rd /s /q "!_cu_tmpdir!" >nul 2>&1
-
 set "_cu_installed_display=v!_cu_installed!"
 if "!_cu_installed!"=="unknown" set "_cu_installed_display=unknown"
-echo Updating claude-profile.cmd: !_cu_installed_display! -^> v!_cu_latest!
-echo Done. Open a new cmd window ^(or re-run 'call claude-profile.cmd'^) to use the new version.
-exit /b 0
+:: Everything from replacing this very file onward runs as ONE parenthesized
+:: block: cmd.exe parses a block fully before running it, but otherwise
+:: re-reads the batch file by byte offset after every line, so the lines
+:: after the move would be read from the new file at a stale offset.
+(
+    move /y "!_cu_tmpdir!\claude-profile.cmd" "%_CP_INSTALL_DIR%\claude-profile.cmd" >nul 2>&1
+    if errorlevel 1 (
+        echo claude-profile: update failed: could not replace claude-profile.cmd >&2
+        goto :update_fail_cleanup
+    )
+    move /y "!_cu_tmpdir!\VERSION" "%_CP_VERSION_FILE%" >nul 2>&1
+    if errorlevel 1 (
+        echo claude-profile: update failed: could not replace VERSION >&2
+        rd /s /q "!_cu_tmpdir!" >nul 2>&1
+        exit /b 1
+    )
+    rd /s /q "!_cu_tmpdir!" >nul 2>&1
+    echo Updating claude-profile.cmd: !_cu_installed_display! -^> v!_cu_latest!
+    echo Done. Open a new cmd window ^(or re-run 'call claude-profile.cmd'^) to use the new version.
+    exit /b 0
+)
 
 :update_fail_cleanup
 if exist "!_cu_tmpdir!" rd /s /q "!_cu_tmpdir!" >nul 2>&1
@@ -1492,7 +1564,9 @@ for /f "tokens=1,2,* delims=/" %%a in ("!_si_spec!") do (
 if defined _si_rest goto :cmd_skills_install_badspec
 if not defined _si_repo goto :cmd_skills_install_badspec
 if not "!_si_spec!"=="!_si_owner!/!_si_repo!" goto :cmd_skills_install_badspec
-echo !_si_owner!| findstr /R "^[a-zA-Z0-9][a-zA-Z0-9-]*$" >nul 2>&1 || goto :cmd_skills_install_badspec
+call :chars_ok _si_owner "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
+if errorlevel 1 goto :cmd_skills_install_badspec
+if "!_si_owner:~0,1!"=="-" goto :cmd_skills_install_badspec
 if /i "!_si_repo:~-4!"==".git" set "_si_repo=!_si_repo:~0,-4!"
 set "_vs_name=!_si_repo!"
 call :validate_skill_name
@@ -1627,8 +1701,9 @@ if errorlevel 1 exit /b 1
 set "_sk_listarg=%~2"
 :: Reject anything but names and commas up front: a bare `for %%n in (...)`
 :: would otherwise glob-expand wildcards against the current directory.
-echo !_sk_listarg!| findstr /R "^[a-zA-Z0-9_,-][a-zA-Z0-9_,-]*$" >nul 2>&1 || (
-    echo claude-profile: invalid skill list '%~2': use comma-separated names ^(letters, digits, hyphens, underscores^) >&2
+call :chars_ok _sk_listarg "%_CP_NAME_CHARS%,"
+if errorlevel 1 (
+    echo claude-profile: invalid skill list '!_sk_listarg!': use comma-separated names ^(letters, digits, hyphens, underscores^) >&2
     exit /b 1
 )
 set "_sk_manifest=%DATA_DIR%\!_sp_name!\skills.conf"

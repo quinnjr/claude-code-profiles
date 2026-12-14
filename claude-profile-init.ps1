@@ -544,6 +544,11 @@ function Sync-CPProfileSkills {
 
 # --- Profile settings helpers (create --init, show, edit, clone) ---
 
+# $true on Windows (PowerShell 5.1 Desktop or pwsh with $IsWindows).
+function Test-CPIsWindows {
+    return [bool]($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop'))
+}
+
 # Writes a settings.json skeleton to $Path (UTF-8 without BOM, LF endings,
 # byte-identical to the sh and cmd skeletons apart from cmd's CRLF).
 function Write-CPSettingsSkeleton {
@@ -612,10 +617,17 @@ function Copy-CPProfileTree {
             $target = Get-CPLinkTarget -Path $item.FullName
         }
         if ($target -and $item.PSIsContainer) {
-            if (-not (New-CPSkillLink -Source $target -Dest $to)) {
+            if (Test-CPIsWindows) {
+                # mklink /J, unlike New-Item -ItemType Junction, accepts a
+                # missing target, so a dangling skill link clones as-is.
+                & cmd.exe /d /c "mklink /J `"$to`" `"$target`"" *> $null
+                if ($LASTEXITCODE -ne 0) {
+                    throw "could not recreate link '$to'"
+                }
+            } elseif (-not (New-CPSkillLink -Source $target -Dest $to)) {
                 throw "could not recreate link '$to'"
             }
-        } elseif ($target -and -not ($IsWindows -or ($PSVersionTable.PSEdition -eq 'Desktop'))) {
+        } elseif ($target -and -not (Test-CPIsWindows)) {
             New-Item -ItemType SymbolicLink -Path $to -Target $target -ErrorAction Stop | Out-Null
         } elseif ($item.PSIsContainer) {
             Copy-CPProfileTree -Source $item.FullName -Dest $to
@@ -623,6 +635,24 @@ function Copy-CPProfileTree {
             Copy-Item -LiteralPath $item.FullName -Destination $to -Force -ErrorAction Stop
         }
     }
+}
+
+# Deletes the tree at $Path without following links: each junction or
+# symlink is removed with FileSystemInfo.Delete(), which drops only the
+# link. Remove-Item -Recurse would follow junctions on Windows PowerShell
+# 5.1 and delete the skill sources they point at.
+function Remove-CPTreeNoFollow {
+    param([string]$Path)
+    $root = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $root) { return }
+    if ($root.LinkType -or -not $root.PSIsContainer) {
+        $root.Delete()
+        return
+    }
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
+        Remove-CPTreeNoFollow -Path $child.FullName
+    }
+    $root.Delete()
 }
 
 # Returns the profile name from the default file, or $null when unset.
@@ -1109,26 +1139,40 @@ function claude-profile {
                 _cp_die "profile '$Old' does not exist"
                 return
             }
-            if (Test-Path -LiteralPath $NewDir) {
+            # Windows names are case-insensitive: 'rename work Work' targets the
+            # same directory, so it is a case change, not a collision.
+            $CaseOnly = (Test-CPIsWindows) -and ($Old -ieq $New) -and ($Old -cne $New)
+            if (-not $CaseOnly -and (Test-Path -LiteralPath $NewDir)) {
                 _cp_die "profile '$New' already exists"
                 return
             }
             try {
-                Move-Item -LiteralPath $OldDir -Destination $NewDir -ErrorAction Stop
+                if ($CaseOnly) {
+                    # Move-Item refuses a case-only rename; go via a temp name.
+                    $TmpDir = Join-Path $DataDir ".rename-$PID"
+                    Move-Item -LiteralPath $OldDir -Destination $TmpDir -ErrorAction Stop
+                    Move-Item -LiteralPath $TmpDir -Destination $NewDir -ErrorAction Stop
+                } else {
+                    Move-Item -LiteralPath $OldDir -Destination $NewDir -ErrorAction Stop
+                }
             } catch {
                 _cp_die "could not rename profile '$Old': $($_.Exception.Message)"
                 return
             }
             Write-Host "Renamed profile: $Old -> $New"
             # Follow the rename through default and active pointers.
-            if ((Get-CPDefaultName -DefaultFile $DefaultFile) -ceq $Old) {
+            $CurDefault = Get-CPDefaultName -DefaultFile $DefaultFile
+            $DefaultMatches = if (Test-CPIsWindows) { $CurDefault -ieq $Old } else { $CurDefault -ceq $Old }
+            if ($CurDefault -and $DefaultMatches) {
                 [System.IO.File]::WriteAllText($DefaultFile, $New)
                 Write-Host "Updated default profile to: $New"
             }
-            if ($env:CLAUDE_CONFIG_DIR -and $env:CLAUDE_CONFIG_DIR -eq $OldDir) {
+            $ActiveMatches = if (Test-CPIsWindows) { $env:CLAUDE_CONFIG_DIR -ieq $OldDir } else { $env:CLAUDE_CONFIG_DIR -ceq $OldDir }
+            if ($env:CLAUDE_CONFIG_DIR -and $ActiveMatches) {
                 # Keep an auto-switched session auto-managed: the marker must
                 # track the new path or it would read as a manual setting.
-                if ($env:CLAUDE_PROFILE_AUTO_SET -eq $OldDir) {
+                $MarkerMatches = if (Test-CPIsWindows) { $env:CLAUDE_PROFILE_AUTO_SET -ieq $OldDir } else { $env:CLAUDE_PROFILE_AUTO_SET -ceq $OldDir }
+                if ($MarkerMatches) {
                     $env:CLAUDE_PROFILE_AUTO_SET = $NewDir
                 }
                 $env:CLAUDE_CONFIG_DIR = $NewDir
@@ -1162,7 +1206,10 @@ function claude-profile {
             try {
                 Copy-CPProfileTree -Source $SrcDir -Dest $DstDir
             } catch {
-                _cp_die "could not clone profile '$Src': $($_.Exception.Message)"
+                $Reason = $_.Exception.Message
+                # Never leave a half-built profile behind for list to show.
+                try { Remove-CPTreeNoFollow -Path $DstDir } catch { }
+                _cp_die "could not clone profile '$Src': $Reason"
                 return
             }
             Write-Host "Cloned profile: $Src -> $Dst"
