@@ -28,107 +28,124 @@ if errorlevel 1 set "_CP_UPDATE_INTERVAL=86400"
 
 :: --- Dispatcher ---
 call :cp_update_check
+:: Arguments are copied into variables once and only ever expanded with
+:: !var!: delayed expansion happens after cmd's parsing, so a ')' '&' or
+:: stray '"' in an argument can never close a ( ... ) block early, start
+:: a new command, or break an `if` comparison. Raw %~1 inside a block is
+:: expanded BEFORE the block is parsed, which is exactly that bug.
+set "_a0=%~1"
 :: No arguments: launch with default profile
-if "%~1"=="" goto :cmd_launch_default
+if not defined _a0 goto :cmd_launch_default
 
 :: Command dispatch
-if "%~1"=="create"  goto :dispatch_create
-if "%~1"=="local"   goto :dispatch_local
-if "%~1"=="list"    goto :dispatch_list
-if "%~1"=="ls"      goto :dispatch_list
-if "%~1"=="default" goto :dispatch_default
-if "%~1"=="which"   goto :dispatch_which
-if "%~1"=="use"     goto :dispatch_use
-if "%~1"=="delete"  goto :dispatch_delete
-if "%~1"=="help"    goto :usage
-if "%~1"=="-h"      goto :usage
-if "%~1"=="--help"  goto :usage
-if "%~1"=="version" goto :dispatch_version
-if "%~1"=="update"  goto :dispatch_update
-if "%~1"=="skills"  goto :dispatch_skills
-if "%~1"=="rename"  goto :dispatch_rename
-if "%~1"=="mv"      goto :dispatch_rename
-if "%~1"=="clone"   goto :dispatch_clone
-if "%~1"=="copy"    goto :dispatch_clone
-if "%~1"=="cp"      goto :dispatch_clone
-if "%~1"=="exec"    goto :dispatch_exec
-if "%~1"=="run"     goto :dispatch_exec
-if "%~1"=="show"    goto :dispatch_show
-if "%~1"=="cat"     goto :dispatch_show
-if "%~1"=="edit"    goto :dispatch_edit
+if "!_a0!"=="create"  goto :dispatch_create
+if "!_a0!"=="local"   goto :dispatch_local
+if "!_a0!"=="list"    goto :dispatch_list
+if "!_a0!"=="ls"      goto :dispatch_list
+if "!_a0!"=="default" goto :dispatch_default
+if "!_a0!"=="which"   goto :dispatch_which
+if "!_a0!"=="use"     goto :dispatch_use
+if "!_a0!"=="delete"  goto :dispatch_delete
+if "!_a0!"=="help"    goto :usage
+if "!_a0!"=="-h"      goto :usage
+if "!_a0!"=="--help"  goto :usage
+if "!_a0!"=="version" goto :dispatch_version
+if "!_a0!"=="update"  goto :dispatch_update
+if "!_a0!"=="skills"  goto :dispatch_skills
+if "!_a0!"=="rename"  goto :dispatch_rename
+if "!_a0!"=="mv"      goto :dispatch_rename
+if "!_a0!"=="clone"   goto :dispatch_clone
+if "!_a0!"=="copy"    goto :dispatch_clone
+if "!_a0!"=="cp"      goto :dispatch_clone
+if "!_a0!"=="exec"    goto :dispatch_exec
+if "!_a0!"=="run"     goto :dispatch_exec
+if "!_a0!"=="show"    goto :dispatch_show
+if "!_a0!"=="cat"     goto :dispatch_show
+if "!_a0!"=="edit"    goto :dispatch_edit
 
 :: Flags without a subcommand are not supported
 set "_first=%~1"
 if "!_first:~0,1!"=="-" (
-    echo claude-profile: unknown command '%~1'. Run 'claude-profile help' for usage. >&2
+    echo claude-profile: unknown command '!_a0!'. Run 'claude-profile help' for usage. >&2
     exit /b 1
 )
 
 :: Unknown command
-echo claude-profile: unknown command '%~1'. Run 'claude-profile help' for usage. >&2
+echo claude-profile: unknown command '!_a0!'. Run 'claude-profile help' for usage. >&2
 exit /b 1
 
 :: --- Dispatch helpers (shift then jump) ---
 
-:dispatch_create
+:: dispatch_shift -- drops the command word, captures the remaining
+:: arguments as _a1.._a4 (see the note at the top), and jumps to
+:: _cp_target. Commands use !_aN!, never a raw %~N.
+:dispatch_shift
 shift
-goto :cmd_create
+set "_a1=%~1"
+set "_a2=%~2"
+set "_a3=%~3"
+set "_a4=%~4"
+goto :!_cp_target!
+
+:dispatch_create
+set "_cp_target=cmd_create"
+goto :dispatch_shift
 
 :dispatch_local
-shift
-goto :cmd_local
+set "_cp_target=cmd_local"
+goto :dispatch_shift
 
 :dispatch_list
-shift
-goto :cmd_list
+set "_cp_target=cmd_list"
+goto :dispatch_shift
 
 :dispatch_default
-shift
-goto :cmd_default
+set "_cp_target=cmd_default"
+goto :dispatch_shift
 
 :dispatch_which
-shift
-goto :cmd_which
+set "_cp_target=cmd_which"
+goto :dispatch_shift
 
 :dispatch_use
-shift
-goto :cmd_use
+set "_cp_target=cmd_use"
+goto :dispatch_shift
 
 :dispatch_delete
-shift
-goto :cmd_delete
+set "_cp_target=cmd_delete"
+goto :dispatch_shift
 
 :dispatch_version
-shift
-goto :cmd_version
+set "_cp_target=cmd_version"
+goto :dispatch_shift
 
 :dispatch_update
-shift
-goto :cmd_update
+set "_cp_target=cmd_update"
+goto :dispatch_shift
 
 :dispatch_skills
-shift
-goto :cmd_skills
+set "_cp_target=cmd_skills"
+goto :dispatch_shift
 
 :dispatch_rename
-shift
-goto :cmd_rename
+set "_cp_target=cmd_rename"
+goto :dispatch_shift
 
 :dispatch_clone
-shift
-goto :cmd_clone
+set "_cp_target=cmd_clone"
+goto :dispatch_shift
 
 :dispatch_exec
-shift
-goto :cmd_exec
+set "_cp_target=cmd_exec"
+goto :dispatch_shift
 
 :dispatch_show
-shift
-goto :cmd_show
+set "_cp_target=cmd_show"
+goto :dispatch_shift
 
 :dispatch_edit
-shift
-goto :cmd_edit
+set "_cp_target=cmd_edit"
+goto :dispatch_shift
 
 :get_epoch
 :: cmd has no native epoch-time support; PowerShell ships with every
@@ -553,16 +570,17 @@ if exist "%~1\skills.conf" (
 )
 goto :eof
 
-:: skills_profile <name-or-empty> -> sets _sp_name to the profile a skills
-:: command acts on: the explicit argument if given, else the active profile
+:: skills_profile -> sets _sp_name to the profile a skills command acts on:
+:: %_sp_arg% if set (a variable, not a call argument, so 'call' never
+:: re-parses the user's text), else the active profile
 :: (CLAUDE_CONFIG_DIR under DATA_DIR), else the default. errorlevel 1 on failure.
 :skills_profile
 set "_sp_name="
-if not "%~1"=="" (
-    set "_vn_name=%~1"
+if defined _sp_arg (
+    set "_vn_name=!_sp_arg!"
     call :validate_name
     if errorlevel 1 exit /b 1
-    set "_sp_name=%~1"
+    set "_sp_name=!_sp_arg!"
     goto :skills_profile_check
 )
 if defined CLAUDE_CONFIG_DIR (
@@ -738,31 +756,31 @@ goto :eof
 :: --- Commands ---
 
 :cmd_local
-if "%~1"=="" goto :cmd_local_show
-if /i "%~1"=="--remove" goto :cmd_local_remove
-if /i "%~1"=="--clear"  goto :cmd_local_remove
-set "_first=%~1"
+if "!_a1!"=="" goto :cmd_local_show
+if /i "!_a1!"=="--remove" goto :cmd_local_remove
+if /i "!_a1!"=="--clear"  goto :cmd_local_remove
+set "_first=!_a1!"
 if "!_first:~0,1!"=="-" (
-    echo claude-profile: unknown option '%~1' >&2
+    echo claude-profile: unknown option '!_a1!' >&2
     exit /b 1
 )
-if not "%~2"=="" (
-    echo claude-profile: unexpected argument after profile name: '%~2' >&2
+if not "!_a2!"=="" (
+    echo claude-profile: unexpected argument after profile name: '!_a2!' >&2
     exit /b 1
 )
-set "_vn_name=%~1"
+set "_vn_name=!_a1!"
 call :validate_name
 if errorlevel 1 exit /b 1
-if not exist "%DATA_DIR%\%~1\" (
-    echo claude-profile: profile '%~1' does not exist. Create it with: claude-profile create %~1 >&2
+if not exist "%DATA_DIR%\!_a1!\" (
+    echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
 )
->"%CD%\.claude-profile" echo %~1
+>"%CD%\.claude-profile" echo(!_a1!
 if not exist "%CD%\.claude-profile" (
     echo claude-profile: could not write %CD%\.claude-profile >&2
     exit /b 1
 )
-echo Wrote %CD%\.claude-profile ^(profile: %~1^)
+echo Wrote %CD%\.claude-profile ^(profile: !_a1!^)
 echo Run 'call claude-profile.cmd' here to activate it.
 exit /b 0
 
@@ -797,22 +815,22 @@ exit /b 0
 set "_cc_init=0"
 set "_cc_name="
 :cmd_create_args
-if "%~1"=="" goto :cmd_create_parsed
-if "%~1"=="--init" (
+set "_cc_arg=%~1"
+if not defined _cc_arg goto :cmd_create_parsed
+if "!_cc_arg!"=="--init" (
     set "_cc_init=1"
     shift
     goto :cmd_create_args
 )
-set "_cc_arg=%~1"
 if "!_cc_arg:~0,1!"=="-" (
-    echo claude-profile: unknown option '%~1' >&2
+    echo claude-profile: unknown option '!_cc_arg!' >&2
     exit /b 1
 )
 if defined _cc_name (
-    echo claude-profile: unexpected argument '%~1' >&2
+    echo claude-profile: unexpected argument '!_cc_arg!' >&2
     exit /b 1
 )
-set "_cc_name=%~1"
+set "_cc_name=!_cc_arg!"
 shift
 goto :cmd_create_args
 
@@ -920,12 +938,12 @@ set "_rx_bin=!_rx_v!"
 exit /b 0
 
 :cmd_rename
-set "_rn_old=%~1"
-set "_rn_new=%~2"
+set "_rn_old=!_a1!"
+set "_rn_new=!_a2!"
 if not defined _rn_old goto :cmd_rename_usage
 if not defined _rn_new goto :cmd_rename_usage
-if not "%~3"=="" (
-    echo claude-profile: unexpected argument: '%~3' >&2
+if not "!_a3!"=="" (
+    echo claude-profile: unexpected argument: '!_a3!' >&2
     exit /b 1
 )
 set "_vn_name=!_rn_old!"
@@ -993,12 +1011,12 @@ echo claude-profile: usage: claude-profile rename ^<old^> ^<new^> >&2
 exit /b 1
 
 :cmd_clone
-set "_cn_src=%~1"
-set "_cn_dst=%~2"
+set "_cn_src=!_a1!"
+set "_cn_dst=!_a2!"
 if not defined _cn_src goto :cmd_clone_usage
 if not defined _cn_dst goto :cmd_clone_usage
-if not "%~3"=="" (
-    echo claude-profile: unexpected argument: '%~3' >&2
+if not "!_a3!"=="" (
+    echo claude-profile: unexpected argument: '!_a3!' >&2
     exit /b 1
 )
 set "_vn_name=!_cn_src!"
@@ -1036,16 +1054,16 @@ echo claude-profile: usage: claude-profile clone ^<source^> ^<dest^> >&2
 exit /b 1
 
 :cmd_exec
-if "%~1"=="" (
+if not defined _a1 (
     echo claude-profile: usage: claude-profile exec ^<name^> [--] [claude args...] >&2
     exit /b 1
 )
-set "_vn_name=%~1"
+set "_vn_name=!_a1!"
 call :validate_name
 if errorlevel 1 exit /b 1
-set "_ex_dir=%DATA_DIR%\%~1"
+set "_ex_dir=%DATA_DIR%\!_a1!"
 if not exist "!_ex_dir!\" (
-    echo claude-profile: profile '%~1' does not exist. Create it with: claude-profile create %~1 >&2
+    echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
 )
 :: Forward the original argument text rather than re-assembling %1..%n
@@ -1075,7 +1093,17 @@ set "_ex_all=!_ex_all:*#=!"
 set "_ex_all=!_ex_all:~0,-2!"
 set "_ex_rest=!_ex_all:*%0=!"
 set "_ex_rest=!_ex_rest:*%1=!"
-if "%~2"=="--" set "_ex_rest=!_ex_rest:*--=!"
+:: Drop an optional -- separator. Checked on the captured text with !var!
+:: only: comparing a raw %~2 breaks on an argument with an odd number of
+:: quotes.
+:cmd_exec_trim
+if "!_ex_rest:~0,1!"==" " (
+    set "_ex_rest=!_ex_rest:~1!"
+    goto :cmd_exec_trim
+)
+if "!_ex_rest!"=="--" set "_ex_rest="
+if "!_ex_rest:~0,3!"=="-- " set "_ex_rest=!_ex_rest:~3!"
+if defined _ex_rest set "_ex_rest= !_ex_rest!"
 :: Resolve claude from PATH only (see NoDefaultCurrentDirectoryInExePath at
 :: the top): a claude.bat planted in a cloned repo must never run with this
 :: profile's CLAUDE_CONFIG_DIR (and its credentials).
@@ -1118,7 +1146,7 @@ goto :cmd_show_resolve
 set "_sh_verb=edit"
 
 :cmd_show_resolve
-set "_sh_name=%~1"
+set "_sh_name=!_a1!"
 if not defined _sh_name if exist "%DEFAULT_FILE%" set /p _sh_name=<"%DEFAULT_FILE%"
 if not defined _sh_name (
     echo claude-profile: usage: claude-profile !_sh_verb! ^<name^> ^(no default profile set^) >&2
@@ -1198,7 +1226,7 @@ if "!_cl_found!"=="0" (
 exit /b 0
 
 :cmd_default
-if "%~1"=="" (
+if "!_a1!"=="" (
     if exist "%DEFAULT_FILE%" (
         type "%DEFAULT_FILE%"
         echo.
@@ -1209,19 +1237,19 @@ if "%~1"=="" (
     )
 )
 
-set "_vn_name=%~1"
+set "_vn_name=!_a1!"
 call :validate_name
 if errorlevel 1 exit /b 1
 
-set "_cd_dir=%DATA_DIR%\%~1"
+set "_cd_dir=%DATA_DIR%\!_a1!"
 if not exist "%_cd_dir%\" (
-    echo claude-profile: profile '%~1' does not exist. Create it with: claude-profile create %~1 >&2
+    echo claude-profile: profile '!_a1!' does not exist. Create it with: claude-profile create !_a1! >&2
     exit /b 1
 )
 if not exist "%DATA_DIR%\" mkdir "%DATA_DIR%"
 :: Write profile name without trailing newline (cmd echo always adds one, but set /p reads the first line)
->"%DEFAULT_FILE%" (echo|set /p="%~1")
-echo Default profile set to: %~1
+<nul set /p "=!_a1!" >"%DEFAULT_FILE%"
+echo Default profile set to: !_a1!
 exit /b 0
 
 :cmd_version
@@ -1258,7 +1286,7 @@ if /i "!_vc_expected!"=="!_vc_actual!" (exit /b 0) else (exit /b 1)
 
 :cmd_update
 set "_cu_force=0"
-if /i "%~1"=="--force" set "_cu_force=1"
+if /i "!_a1!"=="--force" set "_cu_force=1"
 
 where curl >nul 2>&1
 if errorlevel 1 (
@@ -1390,7 +1418,7 @@ exit /b 1
 
 :cmd_which
 :: Resolve profile dir for optional name argument
-set "_rp_name=%~1"
+set "_rp_name=!_a1!"
 if not "!_rp_name!"=="" (
     set "_vn_name=!_rp_name!"
     call :validate_name
@@ -1416,17 +1444,17 @@ echo !_rp_dir!
 exit /b 0
 
 :cmd_use
-if "%~1"=="" (
+if "!_a1!"=="" (
     echo claude-profile: usage: claude-profile use ^<name^> >&2
     exit /b 1
 )
-if not "%~2"=="" (
+if not "!_a2!"=="" (
     echo claude-profile: 'use' takes exactly one argument ^(profile name^) >&2
     exit /b 1
 )
 
 :: Resolve profile dir
-set "_rp_name=%~1"
+set "_rp_name=!_a1!"
 set "_vn_name=!_rp_name!"
 call :validate_name
 if errorlevel 1 exit /b 1
@@ -1441,11 +1469,11 @@ endlocal & set "CLAUDE_CONFIG_DIR=%_rp_dir%" & echo Switched to profile: %_rp_na
 exit /b 0
 
 :cmd_delete
-if "%~1"=="" (
+if "!_a1!"=="" (
     echo claude-profile: usage: claude-profile delete ^<name^> >&2
     exit /b 1
 )
-set "_cdel_name=%~1"
+set "_cdel_name=!_a1!"
 set "_vn_name=!_cdel_name!"
 call :validate_name
 if errorlevel 1 exit /b 1
@@ -1480,40 +1508,40 @@ exit /b 0
 set "_sk_pool=%DATA_DIR%\skills"
 call :pool_guard
 if errorlevel 1 exit /b 1
-if "%~1"=="" goto :cmd_skills_list
-if /i "%~1"=="register"   goto :cmd_skills_register
-if /i "%~1"=="unregister" goto :cmd_skills_unregister
-if /i "%~1"=="install"    goto :cmd_skills_install
-if /i "%~1"=="add"        goto :cmd_skills_addremove
-if /i "%~1"=="remove"     goto :cmd_skills_addremove
-if /i "%~1"=="set"        goto :cmd_skills_set
-if /i "%~1"=="reset"      goto :cmd_skills_reset
-if /i "%~1"=="sync"       goto :cmd_skills_sync
-echo claude-profile: unknown skills command '%~1'. Run 'claude-profile help' for usage. >&2
+if "!_a1!"=="" goto :cmd_skills_list
+if /i "!_a1!"=="register"   goto :cmd_skills_register
+if /i "!_a1!"=="unregister" goto :cmd_skills_unregister
+if /i "!_a1!"=="install"    goto :cmd_skills_install
+if /i "!_a1!"=="add"        goto :cmd_skills_addremove
+if /i "!_a1!"=="remove"     goto :cmd_skills_addremove
+if /i "!_a1!"=="set"        goto :cmd_skills_set
+if /i "!_a1!"=="reset"      goto :cmd_skills_reset
+if /i "!_a1!"=="sync"       goto :cmd_skills_sync
+echo claude-profile: unknown skills command '!_a1!'. Run 'claude-profile help' for usage. >&2
 exit /b 1
 
 :cmd_skills_register
-if "%~2"=="" (
+if "!_a2!"=="" (
     echo claude-profile: usage: claude-profile skills register ^<name^> ^<path^> >&2
     exit /b 1
 )
-if "%~3"=="" (
+if "!_a3!"=="" (
     echo claude-profile: usage: claude-profile skills register ^<name^> ^<path^> >&2
     exit /b 1
 )
-if not "%~4"=="" (
-    echo claude-profile: unexpected argument '%~4' >&2
+if not "!_a4!"=="" (
+    echo claude-profile: unexpected argument '!_a4!' >&2
     exit /b 1
 )
-set "_vs_name=%~2"
+set "_vs_name=!_a2!"
 call :validate_skill_name
 if errorlevel 1 exit /b 1
-if not exist "%~3\" (
-    echo claude-profile: '%~3' is not a directory >&2
+if not exist "!_a3!\" (
+    echo claude-profile: '!_a3!' is not a directory >&2
     exit /b 1
 )
-if not exist "%~3\SKILL.md" (
-    echo claude-profile: '%~3' does not contain a SKILL.md >&2
+if not exist "!_a3!\SKILL.md" (
+    echo claude-profile: '!_a3!' does not contain a SKILL.md >&2
     exit /b 1
 )
 if not exist "!_sk_pool!\" mkdir "!_sk_pool!" >nul 2>&1
@@ -1521,40 +1549,40 @@ if not exist "!_sk_pool!\" (
     echo claude-profile: cannot create !_sk_pool! >&2
     exit /b 1
 )
-if exist "!_sk_pool!\%~2" (
-    echo claude-profile: skill '%~2' is already registered >&2
+if exist "!_sk_pool!\!_a2!" (
+    echo claude-profile: skill '!_a2!' is already registered >&2
     exit /b 1
 )
 set "_sk_abs=%~f3"
-mklink /J "!_sk_pool!\%~2" "!_sk_abs!" >nul 2>&1
-if not exist "!_sk_pool!\%~2\" (
-    echo claude-profile: could not create pool link for '%~2' >&2
+mklink /J "!_sk_pool!\!_a2!" "!_sk_abs!" >nul 2>&1
+if not exist "!_sk_pool!\!_a2!\" (
+    echo claude-profile: could not create pool link for '!_a2!' >&2
     exit /b 1
 )
-echo Registered skill: %~2 -^> !_sk_abs!
+echo Registered skill: !_a2! -^> !_sk_abs!
 echo Run 'claude-profile skills sync --all' to link it into unfiltered profiles.
 exit /b 0
 
 :cmd_skills_unregister
-if not "%~4"=="" (
-    echo claude-profile: unexpected argument '%~4' >&2
+if not "!_a4!"=="" (
+    echo claude-profile: unexpected argument '!_a4!' >&2
     exit /b 1
 )
 set "_sk_force=0"
 set "_sk_name="
-if /i "%~2"=="--force" (
+if /i "!_a2!"=="--force" (
     set "_sk_force=1"
-) else if not "%~2"=="" (
-    set "_sk_name=%~2"
+) else if not "!_a2!"=="" (
+    set "_sk_name=!_a2!"
 )
-if /i "%~3"=="--force" (
+if /i "!_a3!"=="--force" (
     set "_sk_force=1"
-) else if not "%~3"=="" (
+) else if not "!_a3!"=="" (
     if defined _sk_name (
-        echo claude-profile: unexpected argument '%~3' >&2
+        echo claude-profile: unexpected argument '!_a3!' >&2
         exit /b 1
     )
-    set "_sk_name=%~3"
+    set "_sk_name=!_a3!"
 )
 if not defined _sk_name (
     echo claude-profile: usage: claude-profile skills unregister [--force] ^<name^> >&2
@@ -1613,15 +1641,15 @@ goto :eof
 :: or fast-forwards an existing checkout of the same repo. A clone without
 :: SKILL.md at its root is rolled back.
 :cmd_skills_install
-if "%~2"=="" (
+if "!_a2!"=="" (
     echo claude-profile: usage: claude-profile skills install ^<owner/repo^> [profile] >&2
     exit /b 1
 )
-if not "%~4"=="" (
-    echo claude-profile: unexpected argument '%~4' >&2
+if not "!_a4!"=="" (
+    echo claude-profile: unexpected argument '!_a4!' >&2
     exit /b 1
 )
-set "_si_spec=%~2"
+set "_si_spec=!_a2!"
 set "_si_owner="
 set "_si_repo="
 set "_si_rest="
@@ -1643,7 +1671,8 @@ set "_vs_name=!_si_repo!"
 call :validate_skill_name
 if errorlevel 1 exit /b 1
 set "_si_url=https://github.com/!_si_owner!/!_si_repo!.git"
-call :skills_profile "%~3"
+set "_sp_arg=!_a3!"
+call :skills_profile
 if errorlevel 1 exit /b 1
 where git >nul 2>&1 || (
     echo claude-profile: git is required for 'skills install' >&2
@@ -1714,24 +1743,25 @@ echo claude-profile: invalid repository '!_si_spec!': expected GitHub owner/repo
 exit /b 1
 
 :cmd_skills_addremove
-set "_sk_op=%~1"
-if "%~2"=="" (
+set "_sk_op=!_a1!"
+if "!_a2!"=="" (
     echo claude-profile: usage: claude-profile skills %_sk_op% ^<skill^> [profile] >&2
     exit /b 1
 )
-if not "%~4"=="" (
-    echo claude-profile: unexpected argument '%~4' >&2
+if not "!_a4!"=="" (
+    echo claude-profile: unexpected argument '!_a4!' >&2
     exit /b 1
 )
-set "_vs_name=%~2"
+set "_vs_name=!_a2!"
 call :validate_skill_name
 if errorlevel 1 exit /b 1
-call :skills_profile "%~3"
+set "_sp_arg=!_a3!"
+call :skills_profile
 if errorlevel 1 exit /b 1
 set "_sk_pdir=%DATA_DIR%\!_sp_name!"
 set "_sk_manifest=!_sk_pdir!\skills.conf"
-if /i "!_sk_op!"=="add" if not exist "!_sk_pool!\%~2\" (
-    echo claude-profile: skill '%~2' is not in the pool. Register it with: claude-profile skills register %~2 ^<path^> >&2
+if /i "!_sk_op!"=="add" if not exist "!_sk_pool!\!_a2!\" (
+    echo claude-profile: skill '!_a2!' is not in the pool. Register it with: claude-profile skills register !_a2! ^<path^> >&2
     exit /b 1
 )
 :: Materialize the implicit "all pool skills" default first so add/remove
@@ -1742,34 +1772,35 @@ if not exist "!_sk_manifest!" (
     for %%n in (!_pl_list!) do >>"!_sk_manifest!" echo %%n
 )
 if /i "!_sk_op!"=="add" (
-    findstr /X /C:"%~2" "!_sk_manifest!" >nul 2>&1
-    if errorlevel 1 >>"!_sk_manifest!" echo %~2
+    findstr /X /C:"!_a2!" "!_sk_manifest!" >nul 2>&1
+    if errorlevel 1 >>"!_sk_manifest!" echo(!_a2!
 ) else (
     set "_sk_tmp=!_sk_manifest!.tmp.%RANDOM%"
-    findstr /V /X /C:"%~2" "!_sk_manifest!" >"!_sk_tmp!" 2>nul
+    findstr /V /X /C:"!_a2!" "!_sk_manifest!" >"!_sk_tmp!" 2>nul
     move /y "!_sk_tmp!" "!_sk_manifest!" >nul 2>&1
 )
 call :sync_profile "!_sp_name!"
 if errorlevel 1 exit /b 1
 if /i "!_sk_op!"=="add" (
-    echo Added skill '%~2' to profile '!_sp_name!'
+    echo Added skill '!_a2!' to profile '!_sp_name!'
 ) else (
-    echo Removed skill '%~2' from profile '!_sp_name!'
+    echo Removed skill '!_a2!' from profile '!_sp_name!'
 )
 exit /b 0
 
 :cmd_skills_set
-if "%~2"=="" (
+if "!_a2!"=="" (
     echo claude-profile: usage: claude-profile skills set ^<skill1,skill2,...^> [profile] >&2
     exit /b 1
 )
-if not "%~4"=="" (
-    echo claude-profile: unexpected argument '%~4' >&2
+if not "!_a4!"=="" (
+    echo claude-profile: unexpected argument '!_a4!' >&2
     exit /b 1
 )
-call :skills_profile "%~3"
+set "_sp_arg=!_a3!"
+call :skills_profile
 if errorlevel 1 exit /b 1
-set "_sk_listarg=%~2"
+set "_sk_listarg=!_a2!"
 :: Reject anything but names and commas up front: a bare `for %%n in (...)`
 :: would otherwise glob-expand wildcards against the current directory.
 call :chars_ok _sk_listarg "%_CP_NAME_CHARS%,"
@@ -1805,11 +1836,12 @@ echo Set skills for profile '!_sp_name!'
 exit /b 0
 
 :cmd_skills_reset
-if not "%~3"=="" (
-    echo claude-profile: unexpected argument '%~3' >&2
+if not "!_a3!"=="" (
+    echo claude-profile: unexpected argument '!_a3!' >&2
     exit /b 1
 )
-call :skills_profile "%~2"
+set "_sp_arg=!_a2!"
+call :skills_profile
 if errorlevel 1 exit /b 1
 del /f /q "%DATA_DIR%\!_sp_name!\skills.conf" >nul 2>&1
 call :sync_profile "!_sp_name!"
@@ -1818,11 +1850,11 @@ echo Profile '!_sp_name!' reset to all pool skills
 exit /b 0
 
 :cmd_skills_sync
-if not "%~3"=="" (
-    echo claude-profile: unexpected argument '%~3' >&2
+if not "!_a3!"=="" (
+    echo claude-profile: unexpected argument '!_a3!' >&2
     exit /b 1
 )
-if /i "%~2"=="--all" (
+if /i "!_a2!"=="--all" (
     for /d %%d in ("%DATA_DIR%\*") do (
         if /i not "%%~nxd"=="skills" (
             call :sync_profile "%%~nxd"
@@ -1831,7 +1863,8 @@ if /i "%~2"=="--all" (
     )
     exit /b 0
 )
-call :skills_profile "%~2"
+set "_sp_arg=!_a2!"
+call :skills_profile
 if errorlevel 1 exit /b 1
 call :sync_profile "!_sp_name!"
 if errorlevel 1 exit /b 1
@@ -1843,7 +1876,8 @@ if not exist "!_sk_pool!\" (
     echo No skill pool yet. Register a skill with: claude-profile skills register ^<name^> ^<path^>
     exit /b 0
 )
-call :skills_profile ""
+set "_sp_arg="
+call :skills_profile
 if errorlevel 1 exit /b 1
 set "_sk_pdir=%DATA_DIR%\!_sp_name!"
 if exist "!_sk_pdir!\skills.conf" (
