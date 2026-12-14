@@ -383,8 +383,14 @@ function Get-CPLinkTarget {
     }
     if (-not $item.LinkType) { return $null }
     $target = @($item.Target) | Select-Object -First 1
-    if ($target) { return [string]$target }
-    return $null
+    if (-not $target) { return $null }
+    $target = [string]$target
+    # Windows PowerShell returns a symlink's raw substitute name with only
+    # the \??\ prefix removed, so a UNC target reads as UNC\server\share.
+    if ((Test-CPIsWindows) -and $target.StartsWith('UNC\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        $target = '\\' + $target.Substring(4)
+    }
+    return $target
 }
 
 # Removes a link without touching its target. FileSystemInfo.Delete() is

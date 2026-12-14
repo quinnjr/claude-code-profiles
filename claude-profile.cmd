@@ -944,31 +944,35 @@ exit /b 0
 :: run, or clears it: PATH directories in order (never the current
 :: directory), and in each one the extensions in default PATHEXT order. A
 :: name that already has one of those extensions is tried as-is first. Only
-:: .com/.exe/.bat/.cmd count, never an extensionless file. where.exe (full
-:: path) lists the PATH hits directory by directory; it sorts the hits
-:: within a directory by name, so each directory is re-checked in cmd's
-:: extension order instead.
+:: .com/.exe/.bat/.cmd count, never an extensionless file. PATH is split in
+:: this process: reading a child's output (where.exe) would pass the
+:: directories through the OEM code page and lose non-ASCII characters.
 :path_lookup
 set "_pl_bin="
 if not defined _pl_name exit /b 1
 set "_pl_q=!_pl_name:"=!"
 if not "!_pl_q!"=="!_pl_name!" exit /b 1
 for /f "tokens=1 delims=*?" %%X in ("x!_pl_name!x") do if not "%%X"=="x!_pl_name!x" exit /b 1
-set "_pl_last="
-for /f "delims=" %%I in ('^""%SystemRoot%\System32\where.exe" "$PATH:!_pl_name!" 2^>nul^"') do (
-    if not defined _pl_bin if /i not "%%~dpI"=="!_pl_last!" (
-        set "_pl_last=%%~dpI"
-        for %%E in ("" .com .exe .bat .cmd) do (
-            if not defined _pl_bin if exist "%%~dpI!_pl_name!%%~E" if not exist "%%~dpI!_pl_name!%%~E\" (
-                for %%Y in ("%%~dpI!_pl_name!%%~E") do (
-                    for %%Z in (.com .exe .bat .cmd) do if /i "%%~xY"=="%%Z" set "_pl_bin=%%~fY"
-                )
-            )
+if not defined PATH exit /b 1
+set "_pl_rest=!PATH:"=!"
+:path_lookup_next
+if not defined _pl_rest exit /b 1
+set "_pl_dir="
+for /f "tokens=1* eol=* delims=;" %%A in ("!_pl_rest!") do (
+    set "_pl_dir=%%A"
+    set "_pl_rest=%%B"
+)
+if not defined _pl_dir exit /b 1
+if "!_pl_dir:~-1!"=="\" set "_pl_dir=!_pl_dir:~0,-1!"
+for %%E in ("" .com .exe .bat .cmd) do (
+    if not defined _pl_bin if exist "!_pl_dir!\!_pl_name!%%~E" if not exist "!_pl_dir!\!_pl_name!%%~E\" (
+        for %%Y in ("!_pl_dir!\!_pl_name!%%~E") do (
+            for %%Z in (.com .exe .bat .cmd) do if /i "%%~xY"=="%%Z" set "_pl_bin=%%~fY"
         )
     )
 )
 if defined _pl_bin exit /b 0
-exit /b 1
+goto :path_lookup_next
 
 :cmd_rename
 set "_rn_old=!_a1!"
@@ -1108,7 +1112,20 @@ if not exist "!_ex_dir!\" (
 :: on, cmd echoes a REM line verbatim, after %-expansion but before any
 :: special-character handling), so '^', '&' and '!' arrive as typed.
 setlocal disabledelayedexpansion
-set "_ex_argfile=%TEMP%\cp-exec-%RANDOM%%RANDOM%.txt"
+:: A private directory per run: mkdir fails if the name exists, so two
+:: runs started in the same second (same %RANDOM% seed) cannot share it.
+set "_ex_try=0"
+:cmd_exec_mktemp
+set /a _ex_try+=1
+if %_ex_try% gtr 100 goto :cmd_exec_mktemp_failed
+set "_ex_tmpdir=%TEMP%\cp-exec-%RANDOM%%RANDOM%-%_ex_try%"
+mkdir "%_ex_tmpdir%" >nul 2>&1 || goto :cmd_exec_mktemp
+set "_ex_argfile=%_ex_tmpdir%\args.txt"
+goto :cmd_exec_capture
+:cmd_exec_mktemp_failed
+echo claude-profile: could not create a temporary directory in %TEMP% >&2
+exit /b 1
+:cmd_exec_capture
 :: The REM must run inside a FOR body for echo on to print it, but FOR
 :: substitution also runs over the expanded %*, so an argument like "%a"
 :: would become the loop value. The variable is '#' and its value is
@@ -1124,8 +1141,12 @@ setlocal
 ) > "%_ex_argfile%"
 endlocal
 set "_ex_all="
-for /f "usebackq delims=" %%L in ("%_ex_argfile%") do set "_ex_all=%%L"
-del /f /q "%_ex_argfile%" >nul 2>&1
+if exist "%_ex_argfile%" for /f "usebackq delims=" %%L in ("%_ex_argfile%") do set "_ex_all=%%L"
+rmdir /s /q "%_ex_tmpdir%" >nul 2>&1
+if not defined _ex_all (
+    echo claude-profile: could not read the exec arguments >&2
+    exit /b 1
+)
 setlocal enabledelayedexpansion
 :: The echoed line is "rem * #<args>#" (possibly with trailing spaces): drop
 :: through the first '#', then trailing spaces, then the closing '#'.
