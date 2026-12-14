@@ -1035,14 +1035,15 @@ if exist "!_cn_dst_dir!" (
     echo claude-profile: profile '!_cn_dst!' already exists >&2
     exit /b 1
 )
-:: /SJ copies skill junctions as junctions rather than duplicating their
-:: targets, so managed links stay managed. Exit codes 8+ mean failure.
-robocopy "!_cn_src_dir!" "!_cn_dst_dir!" /E /SJ /R:0 /W:0 /NFL /NDL /NJH /NJS /NP >nul 2>&1
+:: /SJ and /SL copy junctions and symlinks as links rather than duplicating
+:: their targets, so managed skill links stay managed and a hand-made link
+:: to a large repo is not copied in full. Exit codes 8+ mean failure.
+robocopy "!_cn_src_dir!" "!_cn_dst_dir!" /E /SJ /SL /R:0 /W:0 /NFL /NDL /NJH /NJS /NP >nul 2>&1
 if errorlevel 8 (
-    rem Drop the partial copy. rmdir /s removes junctions without
-    rem following them, so skill sources are never touched.
+    rem Drop the partial copy. rmdir /s removes links without following
+    rem them, so skill sources are never touched.
     rmdir /s /q "!_cn_dst_dir!" >nul 2>&1
-    echo claude-profile: could not clone profile '!_cn_src!' >&2
+    echo claude-profile: could not clone profile '!_cn_src!' ^(copying a symbolic link needs Developer Mode or administrator rights^) >&2
     exit /b 1
 )
 echo Cloned profile: !_cn_src! -^> !_cn_dst!

@@ -672,6 +672,27 @@ function Get-CPDefaultName {
     return $name
 }
 
+# Returns $Arguments (minus the first $Skip) as an array ready to splat into
+# a native command, matching what a direct native call would receive. An
+# argument PowerShell parsed as an array (claude --allowedTools Bash,Edit)
+# is joined back with commas, since splatting would split it into separate
+# arguments. Built in a list and returned with the unary comma so neither
+# the pipeline nor an if-expression unrolls it (a lone argument would
+# otherwise become a bare string that splatting spreads into characters).
+function ConvertTo-CPNativeArgs {
+    param([object[]]$Arguments, [int]$Skip = 0)
+    $list = New-Object System.Collections.Generic.List[object]
+    for ($i = $Skip; $i -lt $Arguments.Count; $i++) {
+        $a = $Arguments[$i]
+        if ($a -is [System.Array]) {
+            $list.Add(($a -join ','))
+        } else {
+            $list.Add($a)
+        }
+    }
+    return ,$list.ToArray()
+}
+
 # --- claude wrapper ---
 # Auto-resolves the default profile before calling the real claude binary.
 # If CLAUDE_CONFIG_DIR is already set (e.g. via 'claude-profile use'),
@@ -703,7 +724,8 @@ function claude {
         $host.UI.WriteErrorLine("claude-profile: 'claude' binary not found in PATH")
         return
     }
-    & $ClaudePath @args
+    $Forward = ConvertTo-CPNativeArgs -Arguments $args
+    & $ClaudePath @Forward
 }
 
 # --- claude-profile management function ---
@@ -1153,7 +1175,11 @@ function claude-profile {
                 return
             }
             try {
-                if ($CaseOnly) {
+                if (-not (Test-CPIsWindows)) {
+                    # Move-Item compares paths case-insensitively and refuses
+                    # 'a' -> 'A' even on a case-sensitive filesystem.
+                    [System.IO.Directory]::Move($OldDir, $NewDir)
+                } elseif ($CaseOnly) {
                     # Move-Item refuses a case-only rename; go via a temp name,
                     # and put it back rather than strand it there on failure.
                     $TmpDir = Join-Path $DataDir ".rename-$PID"
@@ -1252,11 +1278,10 @@ function claude-profile {
                 _cp_die "profile '$ArgName' does not exist. Create it with: claude-profile create $ArgName"
                 return
             }
-            $Forward = @($args | Select-Object -Skip 2)
-            # Allow an optional -- separator before the forwarded claude args.
-            if ($Forward.Count -gt 0 -and [string]$Forward[0] -eq '--') {
-                $Forward = @($Forward | Select-Object -Skip 1)
-            }
+            # No '--' stripping here: PowerShell itself consumes the first
+            # bare '--' on any function call, so that one already acted as
+            # the separator, and any '--' still in $args is meant for claude.
+            $Forward = ConvertTo-CPNativeArgs -Arguments $args -Skip 2
             $ClaudePath = (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue |
                            Select-Object -First 1).Source
             if (-not $ClaudePath) {

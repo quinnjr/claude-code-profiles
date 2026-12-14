@@ -74,6 +74,12 @@ profile also updates the session's `CLAUDE_CONFIG_DIR`. `exec` is the
 one-step way to run `claude` with a profile there, since cmd has no
 `claude` wrapper.
 
+In PowerShell, PowerShell itself removes the first bare `--` from any
+command line, so that one acts as `exec`'s separator. A `--` meant for
+`claude` (as in `claude mcp add srv -- npx ...`) therefore needs the
+leading separator too, `claude-profile exec work -- mcp add srv -- npx ...`,
+or quoting as `'--'`.
+
 ## How It Works
 
 Claude Code supports a `CLAUDE_CONFIG_DIR` environment variable that redirects where it stores configuration and data. `claude-profile` provides a `claude()` shell function that wraps the real `claude` binary:
