@@ -645,11 +645,17 @@ function Remove-CPTreeNoFollow {
     param([string]$Path)
     $root = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
     if (-not $root) { return }
+    # Delete() refuses read-only entries (e.g. git objects in a repo that
+    # 'skills install' cloned), so clear the flag first. Clearing it on a
+    # link changes only the link, never its target.
+    if ($root.Attributes -band [System.IO.FileAttributes]::ReadOnly) {
+        $root.Attributes = $root.Attributes -band (-bnot [System.IO.FileAttributes]::ReadOnly)
+    }
     if ($root.LinkType -or -not $root.PSIsContainer) {
         $root.Delete()
         return
     }
-    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction SilentlyContinue)) {
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path -Force -ErrorAction Stop)) {
         Remove-CPTreeNoFollow -Path $child.FullName
     }
     $root.Delete()
@@ -1148,15 +1154,29 @@ function claude-profile {
             }
             try {
                 if ($CaseOnly) {
-                    # Move-Item refuses a case-only rename; go via a temp name.
+                    # Move-Item refuses a case-only rename; go via a temp name,
+                    # and put it back rather than strand it there on failure.
                     $TmpDir = Join-Path $DataDir ".rename-$PID"
                     Move-Item -LiteralPath $OldDir -Destination $TmpDir -ErrorAction Stop
-                    Move-Item -LiteralPath $TmpDir -Destination $NewDir -ErrorAction Stop
+                    try {
+                        Move-Item -LiteralPath $TmpDir -Destination $NewDir -ErrorAction Stop
+                    } catch {
+                        Move-Item -LiteralPath $TmpDir -Destination $OldDir -ErrorAction SilentlyContinue
+                        throw
+                    }
                 } else {
                     Move-Item -LiteralPath $OldDir -Destination $NewDir -ErrorAction Stop
                 }
             } catch {
                 _cp_die "could not rename profile '$Old': $($_.Exception.Message)"
+                return
+            }
+            # Test-Path is case-insensitive on Windows, so confirm the exact
+            # new name is what is actually listed.
+            $Listed = @(Get-ChildItem -LiteralPath $DataDir -Directory -Force -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -ceq $New })
+            if ($Listed.Count -eq 0) {
+                _cp_die "could not rename profile '$Old'"
                 return
             }
             Write-Host "Renamed profile: $Old -> $New"
@@ -1208,7 +1228,11 @@ function claude-profile {
             } catch {
                 $Reason = $_.Exception.Message
                 # Never leave a half-built profile behind for list to show.
-                try { Remove-CPTreeNoFollow -Path $DstDir } catch { }
+                try {
+                    Remove-CPTreeNoFollow -Path $DstDir
+                } catch {
+                    _cp_die "could not remove the partial copy at $DstDir`: $($_.Exception.Message)"
+                }
                 _cp_die "could not clone profile '$Src': $Reason"
                 return
             }

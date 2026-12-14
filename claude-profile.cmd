@@ -1,5 +1,11 @@
 @echo off
 setlocal enabledelayedexpansion
+:: Never resolve bare tool names (robocopy, curl, where, git, notepad, ...)
+:: from the current directory: cmd checks it before PATH, so a robocopy.bat
+:: planted in a cloned repo would run. claude and the editor are resolved
+:: to full paths and launched with this cleared again, so their own child
+:: processes keep normal lookup.
+set "NoDefaultCurrentDirectoryInExePath=1"
 
 :: --- Platform-aware data directory ---
 :: Uses %LOCALAPPDATA%\claude-profiles on Windows
@@ -881,15 +887,36 @@ exit /b 0
 :: open_editor <path> -- %VISUAL%, else %EDITOR%, else notepad. 'call' lets
 :: a .cmd/.bat editor shim (e.g. code.cmd) return here afterwards.
 :open_editor
-if defined VISUAL (
-    call "%VISUAL%" "%~1"
-    exit /b 0
+set "_oe_cmd=notepad.exe"
+if defined EDITOR set "_oe_cmd=!EDITOR!"
+if defined VISUAL set "_oe_cmd=!VISUAL!"
+call :resolve_program _oe_cmd
+if errorlevel 1 (
+    echo claude-profile: editor '!_oe_cmd!' not found in PATH; settings file is at: %~1 >&2
+    exit /b 1
 )
-if defined EDITOR (
-    call "%EDITOR%" "%~1"
-    exit /b 0
+setlocal
+set "NoDefaultCurrentDirectoryInExePath="
+call "!_rx_bin!" "%~1"
+endlocal & exit /b %errorlevel%
+
+:: resolve_program <var-name> -> sets _rx_bin to the full path of the program
+:: named by the variable, searching PATH only (never the current directory).
+:: A value containing \ / or : is a path and is used as given. Extensions are
+:: tried before the bare name so 'code' finds code.cmd, not the sh script.
+:resolve_program
+set "_rx_bin="
+set "_rx_v=!%~1!"
+if not "!_rx_v:\=!"=="!_rx_v!" goto :resolve_program_path
+if not "!_rx_v:/=!"=="!_rx_v!" goto :resolve_program_path
+if not "!_rx_v::=!"=="!_rx_v!" goto :resolve_program_path
+for %%E in (.exe .cmd .bat .com "") do (
+    if not defined _rx_bin for %%I in ("!_rx_v!%%~E") do set "_rx_bin=%%~$PATH:I"
 )
-notepad "%~1"
+if defined _rx_bin exit /b 0
+exit /b 1
+:resolve_program_path
+set "_rx_bin=!_rx_v!"
 exit /b 0
 
 :cmd_rename
@@ -925,14 +952,23 @@ if "!_rn_caseonly!"=="0" if exist "!_rn_new_dir!" (
 if "!_rn_caseonly!"=="1" (
     set "_rn_tmp_dir=%DATA_DIR%\.rename-!RANDOM!"
     move "!_rn_old_dir!" "!_rn_tmp_dir!" >nul 2>&1
+    if errorlevel 1 goto :cmd_rename_failed
     move "!_rn_tmp_dir!" "!_rn_new_dir!" >nul 2>&1
+    if errorlevel 1 (
+        rem Put it back rather than strand it under the temporary name.
+        move "!_rn_tmp_dir!" "!_rn_old_dir!" >nul 2>&1
+        goto :cmd_rename_failed
+    )
 ) else (
     move "!_rn_old_dir!" "!_rn_new_dir!" >nul 2>&1
+    if errorlevel 1 goto :cmd_rename_failed
 )
-if not exist "!_rn_new_dir!\" (
-    echo claude-profile: could not rename profile '!_rn_old!' >&2
-    exit /b 1
+:: `if exist` is case-insensitive, so confirm the exact new name is listed.
+set "_rn_ok=0"
+for /f "delims=" %%d in ('dir /b /ad "%DATA_DIR%" 2^>nul') do (
+    if "%%d"=="!_rn_new!" set "_rn_ok=1"
 )
+if "!_rn_ok!"=="0" goto :cmd_rename_failed
 echo Renamed profile: !_rn_old! -^> !_rn_new!
 :: Follow the rename through the default and active pointers.
 set "_rn_cur="
@@ -947,6 +983,10 @@ echo Updated active profile to: !_rn_new!
 :: Reaches the caller's session only when invoked with 'call', as with 'use'.
 endlocal & set "CLAUDE_CONFIG_DIR=%_rn_new_dir%"
 exit /b 0
+
+:cmd_rename_failed
+echo claude-profile: could not rename profile '!_rn_old!' >&2
+exit /b 1
 
 :cmd_rename_usage
 echo claude-profile: usage: claude-profile rename ^<old^> ^<new^> >&2
@@ -1008,36 +1048,67 @@ if not exist "!_ex_dir!\" (
     echo claude-profile: profile '%~1' does not exist. Create it with: claude-profile create %~1 >&2
     exit /b 1
 )
-:: Forward the original argument text rather than re-assembling %1..%n:
-:: rebuilding through 'call set' would expand '%' and double '^'. %* is not
-:: affected by shift, and after the dispatch shift %0 holds the command word
-:: and %1 the profile name, so strip those (and an optional --) as literal
-:: prefixes. Captured with delayed expansion off so '!' survives.
+:: Forward the original argument text rather than re-assembling %1..%n
+:: ('call set' would expand '%' and double '^'). %* is not affected by
+:: shift; after the dispatch shift %0 holds the command word and %1 the
+:: profile name, so those (and an optional --) are stripped as literal
+:: prefixes. %* is captured WITHOUT a parse pass (jeb's technique: with echo
+:: on, cmd echoes a REM line verbatim, after %-expansion but before any
+:: special-character handling), so '^', '&' and '!' arrive as typed.
 setlocal disabledelayedexpansion
-set _ex_all=%*
+set "_ex_argfile=%TEMP%\cp-exec-%RANDOM%%RANDOM%.txt"
+setlocal
+for %%a in (1) do (
+    set "prompt=$_"
+    echo on
+    for %%b in (1) do rem * #%*#
+    @echo off
+) > "%_ex_argfile%"
+endlocal
+set "_ex_all="
+for /f "usebackq delims=" %%L in ("%_ex_argfile%") do set "_ex_all=%%L"
+del /f /q "%_ex_argfile%" >nul 2>&1
 setlocal enabledelayedexpansion
+:: The echoed line is "rem * #<args># ": drop through the first '#' and the
+:: trailing "# ".
+set "_ex_all=!_ex_all:*#=!"
+set "_ex_all=!_ex_all:~0,-2!"
 set "_ex_rest=!_ex_all:*%0=!"
 set "_ex_rest=!_ex_rest:*%1=!"
 if "%~2"=="--" set "_ex_rest=!_ex_rest:*--=!"
-:: CLAUDE_CONFIG_DIR is set inside this script's setlocal, so the caller's
-:: session is left untouched even when invoked with 'call'. Delayed
-:: expansion goes off again first: a claude.cmd shim (npm install) inherits
-:: it and would strip '!' and '^' from the args. No 'call' on claude: it
-:: would re-expand '%'. A claude.cmd shim therefore replaces this script,
-:: which only ends it, with claude's exit code.
-:: Resolve claude from PATH only. A bare 'claude' would also search the
-:: current directory, so a claude.bat planted in a cloned repo would run
-:: with this profile's CLAUDE_CONFIG_DIR (and its credentials).
+:: Resolve claude from PATH only (see NoDefaultCurrentDirectoryInExePath at
+:: the top): a claude.bat planted in a cloned repo must never run with this
+:: profile's CLAUDE_CONFIG_DIR (and its credentials).
 set "_ex_bin="
 for %%I in (claude.exe claude.cmd claude.bat) do if not defined _ex_bin set "_ex_bin=%%~$PATH:I"
 if not defined _ex_bin (
     echo claude-profile: 'claude' binary not found in PATH >&2
     exit /b 1
 )
+:: CLAUDE_CONFIG_DIR is set inside this script's setlocal, so the caller's
+:: session is left untouched even when invoked with 'call'.
 set "CLAUDE_CONFIG_DIR=!_ex_dir!"
+set "NoDefaultCurrentDirectoryInExePath="
+:: Launch with the args in a FOR variable: it is substituted after cmd's
+:: special-character pass, so the text reaches claude exactly as the caller's
+:: shell handed it over, with no second parse ('^&' stays literal). Delayed
+:: expansion is switched off inside the loop body first, so '!' survives and
+:: a claude.cmd shim (npm install) does not inherit it. No 'call': it would
+:: re-expand '%'. A shim therefore replaces this script, which only ends
+:: it; 'exit /b' without a code keeps claude's exit code. Nothing may follow
+:: the launch inside the FOR block: after a chained shim ends, the rest of
+:: the block runs in the CALLER's context, where 'exit /b' would end the
+:: caller's own script.
+if defined _ex_rest goto :cmd_exec_launch_args
 setlocal disabledelayedexpansion
-"%_ex_bin%"%_ex_rest%
-exit /b %errorlevel%
+"%_ex_bin%"
+exit /b
+:cmd_exec_launch_args
+for /f "delims=" %%R in ("!_ex_rest!") do (
+    setlocal disabledelayedexpansion
+    "%_ex_bin%"%%R
+)
+exit /b
 
 :cmd_show
 set "_sh_verb=show"
@@ -1076,7 +1147,7 @@ if not exist "!_sh_settings!" (
     echo Created config skeleton: !_sh_settings!
 )
 call :open_editor "!_sh_settings!"
-exit /b 0
+exit /b !errorlevel!
 
 :cmd_list
 if not exist "%DATA_DIR%\" (
