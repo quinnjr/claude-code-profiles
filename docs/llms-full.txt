@@ -7,21 +7,21 @@ claude-profile is a free, open-source shell tool that wraps the `claude` CLI bin
 Each profile is a complete, isolated Claude Code configuration directory containing settings.json, .credentials.json, MCP server configs, CLAUDE.md, plugins, and history.
 
 License: MIT
-Repository: https://github.com/pegasusheavy/claude-code-profiles
-Website: https://pegasusheavy.github.io/claude-code-profiles/
+Repository: https://github.com/quinnjr/claude-code-profiles
+Website: https://quinnjr.github.io/claude-code-profiles/
 
 ## Install
 
 **Linux / macOS / WSL:**
 
 ```
-curl -fsSL https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.sh | sh
 ```
 
 **Windows (PowerShell):**
 
 ```
-irm https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.ps1 | iex
 ```
 
 The installer downloads the appropriate scripts and configures your shell. Restart your shell (or open a new terminal) after installing.
@@ -51,6 +51,8 @@ claude -p "explain this code"
 | `claude-profile create <name>` | Create a new profile |
 | `claude-profile list` | List all profiles |
 | `claude-profile default [name]` | Get or set the default profile |
+| `claude-profile local [name]` | Show, set, or `--remove` this directory's `.claude-profile` |
+| `claude-profile auto [on\|off\|status]` | Control directory-local auto-switching (not on cmd.exe) |
 | `claude-profile delete <name>` | Delete a profile (with confirmation) |
 | `claude-profile which [name]` | Show the config directory path |
 | `claude-profile help` | Show help |
@@ -59,9 +61,10 @@ claude -p "explain this code"
 
 Claude Code supports a `CLAUDE_CONFIG_DIR` environment variable that redirects where it stores configuration and data. claude-profile provides a `claude()` shell function that wraps the real `claude` binary:
 
-1. Before each invocation, the wrapper checks if a default profile exists and auto-sets `CLAUDE_CONFIG_DIR`.
-2. If `CLAUDE_CONFIG_DIR` is already set (e.g., via `claude-profile use`), it is used as-is.
-3. The real `claude` binary is then called with all your arguments.
+1. On each directory change, the nearest `.claude-profile` file (if any) sets `CLAUDE_CONFIG_DIR`.
+2. Before each invocation, the wrapper checks if a default profile exists and auto-sets `CLAUDE_CONFIG_DIR`.
+3. If `CLAUDE_CONFIG_DIR` is already set (e.g., via `claude-profile use`), it is used as-is.
+4. The real `claude` binary is then called with all your arguments.
 
 This means you never need to think about profiles during normal use — just run `claude` as you always have.
 
@@ -75,6 +78,21 @@ claude                          # uses "personal" for this shell session
 ```
 
 The override lasts until you close the shell or run `claude-profile use` again.
+
+### Per-Directory Profiles
+
+A directory can pin itself (and everything under it) to a profile by holding a `.claude-profile` file whose first non-empty, non-comment line is a profile name:
+
+```
+cd ~/work/acme
+claude-profile local work        # writes ./.claude-profile containing "work"
+```
+
+Your shell then switches to `work` whenever you `cd` into that tree, and back to the default when you leave. The file is plain text, so it can be committed to a repo; blank lines and `#` comments are ignored.
+
+An explicit `claude-profile use <name>` pins the session and wins over any `.claude-profile` until `claude-profile auto on`. `claude-profile auto off` disables auto-switching for the session, and `claude-profile auto status` shows what is in effect. Set `CLAUDE_PROFILE_NO_AUTO_SWITCH=1` to disable it entirely, or `CLAUDE_PROFILE_AUTO_QUIET=1` to switch silently.
+
+Hooking into directory changes is per-shell: zsh uses `chpwd`, bash uses `PROMPT_COMMAND`, and other POSIX shells get a `cd` wrapper. PowerShell 6+ uses `LocationChangedAction`; Windows PowerShell 5.1 hooks the `prompt` function. cmd.exe has neither a `cd` hook nor a transparent `claude` wrapper, so it cannot switch automatically — instead a bare `call claude-profile.cmd` prefers the nearest `.claude-profile` over the default profile.
 
 ### Profile Storage
 
@@ -121,7 +139,7 @@ Profile names must match `[A-Za-z0-9_-]+`. Reject: empty, starts with `.`, conta
 ```
 # Download
 mkdir -p "${XDG_DATA_HOME:-$HOME/.local/share}/claude-profile"
-curl -fsSL https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/claude-profile.sh \
+curl -fsSL https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/claude-profile.sh \
   -o "${XDG_DATA_HOME:-$HOME/.local/share}/claude-profile/claude-profile.sh"
 
 # Add to shell profile (.bashrc or .zshrc)
@@ -133,8 +151,8 @@ echo '. "${XDG_DATA_HOME:-$HOME/.local/share}/claude-profile/claude-profile.sh"'
 ```
 $dir = "$env:LOCALAPPDATA\claude-profile"
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/claude-profile-init.ps1" -OutFile "$dir\claude-profile-init.ps1"
-Invoke-WebRequest -Uri "https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/claude-profile.cmd" -OutFile "$dir\claude-profile.cmd"
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/claude-profile-init.ps1" -OutFile "$dir\claude-profile-init.ps1"
+Invoke-WebRequest -Uri "https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/claude-profile.cmd" -OutFile "$dir\claude-profile.cmd"
 # Add to PowerShell profile
 Add-Content -Path $PROFILE -Value ". '$dir\claude-profile-init.ps1'"
 # Add to PATH for cmd.exe
@@ -148,7 +166,7 @@ if ($path -notlike "*$dir*") { [Environment]::SetEnvironmentVariable('Path', "$p
 claude-profile is a free, open-source tool that lets you manage multiple Claude Code configuration profiles. Each profile is a complete, isolated Claude Code configuration directory containing settings, credentials, MCP servers, history, and CLAUDE.md. It works like nvm for Node.js or pyenv for Python — transparently resolving your active profile when you run the claude command.
 
 **How do I install claude-profile?**
-On Linux, macOS, or WSL, run: `curl -fsSL https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.sh | sh`. On Windows PowerShell, run: `irm https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.ps1 | iex`. Then restart your shell.
+On Linux, macOS, or WSL, run: `curl -fsSL https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.sh | sh`. On Windows PowerShell, run: `irm https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.ps1 | iex`. Then restart your shell.
 
 **What shells does claude-profile support?**
 claude-profile supports bash, zsh, PowerShell 5.1+, PowerShell Core (pwsh) 6+, and Windows cmd.exe. On Unix shells it works via sourceable shell functions. On Windows it provides both a PowerShell module and a cmd.exe batch script.

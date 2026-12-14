@@ -3,10 +3,10 @@ set -e
 
 # claude-code-profiles installer
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.sh | sh
-#   wget -qO- https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.sh | sh
+#   wget -qO- https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.sh | sh
 
-REPO_BASE="https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main"
+REPO_BASE="https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main"
 
 # --- Helpers ---
 
@@ -46,8 +46,8 @@ download_file() {
     _dl_url="$1"
     _dl_dest="$2"
     case "$DOWNLOAD_CMD" in
-        curl) curl -fsSL "$_dl_url" -o "$_dl_dest" ;;
-        wget) wget -qO "$_dl_dest" "$_dl_url" ;;
+        curl) curl -fsSL --connect-timeout 10 --max-time 60 "$_dl_url" -o "$_dl_dest" ;;
+        wget) wget -qO "$_dl_dest" --timeout=60 "$_dl_url" ;;
     esac
 }
 
@@ -126,6 +126,13 @@ main() {
         else
             warn "Could not download claude-profile.fish (skipping fish support)."
         fi
+    fi
+
+    step "Downloading VERSION..."
+    if download_file "${REPO_BASE}/VERSION" "${INSTALL_DIR}/VERSION"; then
+        info "Installed: ${INSTALL_DIR}/VERSION"
+    else
+        warn "Could not download VERSION file. Update notifications will show 'unknown' until the next successful 'claude-profile update'."
     fi
 
     # Detect shell profile and auto-append source line

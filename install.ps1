@@ -1,13 +1,13 @@
 # claude-code-profiles installer for Windows/PowerShell
 # Usage:
-#   irm https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main/install.ps1 | iex
 #
 # Environment variables:
 #   INSTALL_DIR  - Override the install directory (default: $env:LOCALAPPDATA\claude-profile)
 
 $ErrorActionPreference = 'Stop'
 
-$RepoBase = 'https://raw.githubusercontent.com/pegasusheavy/claude-code-profiles/main'
+$RepoBase = 'https://raw.githubusercontent.com/quinnjr/claude-code-profiles/main'
 $Scripts = @('claude-profile-init.ps1', 'claude-profile.cmd')
 
 function Write-Step($msg) { Write-Host "`n=> $msg" -ForegroundColor Cyan }
@@ -79,12 +79,20 @@ foreach ($script in $Scripts) {
     $dest = Join-Path $installDir $script
     Write-Info "  $script -> $dest"
     try {
-        Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing
+        Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 30
     } catch {
         Write-Fail "Failed to download $script from $url : $_"
     }
 }
 Write-Info 'Downloaded successfully.'
+
+Write-Step 'Downloading VERSION...'
+try {
+    Invoke-WebRequest -Uri "$RepoBase/VERSION" -OutFile (Join-Path $installDir 'VERSION') -UseBasicParsing -TimeoutSec 30
+    Write-Info 'Downloaded VERSION.'
+} catch {
+    Write-Warn "Could not download VERSION file. Update notifications will show 'unknown' until the next successful 'claude-profile update'."
+}
 
 Write-Step 'Checking PATH...'
 if (Test-OnPath $installDir) {
