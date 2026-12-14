@@ -6,6 +6,8 @@
 # Provides:
 #   claude           — runs Claude Code with the active/default profile
 #   claude-profile   — manage profiles (create, list, delete, default, use, which)
+#   claude-profile-reload — re-source this file when its _cp_* helpers are
+#                      missing (Claude Code shell snapshots); called for you
 #
 # Supports POSIX shells on Linux, macOS, WSL, and Git Bash / MSYS2 on Windows.
 # On Git Bash the data directory is anchored at %LOCALAPPDATA% so profiles are
@@ -879,12 +881,44 @@ fi
 # tree is already on the right profile.
 _cp_auto_switch
 
+# --- Reloading in Claude Code shells ---
+# Claude Code snapshots the user's shell functions for its `!` commands and
+# Bash tool, but leaves out every function whose name starts with a single
+# "_" (and every unexported variable). Those shells get claude() and
+# claude-profile() without the _cp_* helpers they call, so both re-source this
+# file from the install directory when a helper is missing. This function's
+# name has no leading underscore so the snapshot keeps it.
+# shellcheck disable=SC3033  # hyphenated function name works in bash/zsh
+claude-profile-reload() {
+    case "${MSYSTEM:-}" in
+        MINGW*|MSYS*|UCRT*|CLANG*)
+            if [ -n "${LOCALAPPDATA:-}" ] && command -v cygpath >/dev/null 2>&1; then
+                _cp_reload_file="$(cygpath -u "${LOCALAPPDATA}/claude-profile")/claude-profile.sh"
+            else
+                _cp_reload_file="${XDG_DATA_HOME:-${HOME}/.local/share}/claude-profile/claude-profile.sh"
+            fi
+            ;;
+        *)
+            _cp_reload_file="${XDG_DATA_HOME:-${HOME}/.local/share}/claude-profile/claude-profile.sh"
+            ;;
+    esac
+    if [ ! -f "$_cp_reload_file" ]; then
+        printf 'claude-profile: helper functions are missing and %s was not found; source claude-profile.sh again\n' "$_cp_reload_file" >&2
+        return 1
+    fi
+    # shellcheck disable=SC1090  # path is resolved at runtime
+    . "$_cp_reload_file"
+}
+
 # --- claude() wrapper ---
 # Auto-resolves the default profile before calling the real claude binary.
 # If CLAUDE_CONFIG_DIR is already set (e.g. via 'claude-profile use'),
 # it passes through without overriding.
 
 claude() {
+    if ! command -v _cp_data_dir >/dev/null 2>&1; then
+        claude-profile-reload || return 1
+    fi
     _cp_update_check
     # Covers shells whose cd we couldn't hook (and directory changes made by
     # something other than cd) — resolving here is cheap and idempotent.
@@ -930,6 +964,9 @@ claude() {
 
 # shellcheck disable=SC3033  # hyphenated function name works in bash/zsh
 claude-profile() {
+    if ! command -v _cp_data_dir >/dev/null 2>&1; then
+        claude-profile-reload || return 1
+    fi
     _cp_data=$(_cp_data_dir)
     _cp_default_file="${_cp_data}/.default"
 
