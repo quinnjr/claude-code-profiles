@@ -610,6 +610,9 @@ function Open-CPEditor {
 function Copy-CPProfileTree {
     param([string]$Source, [string]$Dest)
     New-Item -ItemType Directory -Path $Dest -ErrorAction Stop | Out-Null
+    if (-not (Test-CPIsWindows)) {
+        Copy-CPUnixMode -Source $Source -Dest $Dest
+    }
     foreach ($item in @(Get-ChildItem -LiteralPath $Source -Force -ErrorAction Stop)) {
         $to = Join-Path $Dest $item.Name
         $target = $null
@@ -661,6 +664,25 @@ function Remove-CPTreeNoFollow {
     $root.Delete()
 }
 
+# Gives directory $Dest the Unix permission bits of $Source, as cp -R does.
+# New-Item would leave the default (usually 0755), exposing a private 0700
+# profile directory to other users. If the mode cannot be copied, falls back
+# to 0700 rather than leaving the directory more open than its source.
+function Copy-CPUnixMode {
+    param([string]$Source, [string]$Dest)
+    try {
+        $mode = (Get-Item -LiteralPath $Source -Force).UnixFileMode
+        if ($null -ne $mode) {
+            (Get-Item -LiteralPath $Dest -Force).UnixFileMode = $mode
+            return
+        }
+    } catch { }
+    & chmod --reference="$Source" -- "$Dest" 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        & chmod 700 -- "$Dest" 2>$null
+    }
+}
+
 # Returns the profile name from the default file, or $null when unset.
 function Get-CPDefaultName {
     param([string]$DefaultFile)
@@ -672,20 +694,85 @@ function Get-CPDefaultName {
     return $name
 }
 
+# Returns, for each argument of the function invocation $Invocation, whether
+# it was written as an array literal (claude --allowedTools Bash,Edit), or
+# $null when the source cannot be matched to $ArgCount arguments (splatting,
+# -name:value, an interactive call continued over several lines). Used to
+# pass arguments on exactly as a direct native call would: a typed literal like Bash,Edit becomes one
+# comma-joined argument, while an array held in a variable ($dirs) or
+# produced by an expression becomes separate arguments.
+function Get-CPArrayLiteralFlags {
+    param([System.Management.Automation.InvocationInfo]$Invocation, [int]$ArgCount)
+    try {
+        $errors = $null
+        $tokens = $null
+        $line = 1
+        # From a script file, parse the file so a call continued over several
+        # lines is seen whole; interactively only the first line is known.
+        if ($Invocation.ScriptName -and (Test-Path -LiteralPath $Invocation.ScriptName)) {
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($Invocation.ScriptName, [ref]$tokens, [ref]$errors)
+            $line = $Invocation.ScriptLineNumber
+        } else {
+            $ast = [System.Management.Automation.Language.Parser]::ParseInput($Invocation.Line, [ref]$tokens, [ref]$errors)
+        }
+        $offset = $Invocation.OffsetInLine
+        $cmd = $ast.Find({
+            param($n)
+            ($n -is [System.Management.Automation.Language.CommandAst]) -and
+            ($n.Extent.StartLineNumber -eq $line) -and
+            ($n.Extent.StartColumnNumber -eq $offset)
+        }, $true)
+        if (-not $cmd) { return $null }
+        $flags = New-Object System.Collections.Generic.List[bool]
+        $sawDoubleDash = $false
+        $elements = $cmd.CommandElements
+        for ($i = 1; $i -lt $elements.Count; $i++) {
+            $e = $elements[$i]
+            if ($e -is [System.Management.Automation.Language.VariableExpressionAst] -and $e.Splatted) {
+                return $null
+            }
+            # PowerShell drops the first bare -- before the function sees it.
+            # Windows PowerShell parses it as a parameter token, pwsh 6+ as a
+            # bare word; a quoted '--' is passed through and kept.
+            if (-not $sawDoubleDash -and $e.Extent.Text -eq '--' -and
+                (($e -is [System.Management.Automation.Language.CommandParameterAst]) -or
+                 ($e -is [System.Management.Automation.Language.StringConstantExpressionAst] -and
+                  $e.StringConstantType -eq 'BareWord'))) {
+                $sawDoubleDash = $true
+                continue
+            }
+            if ($e -is [System.Management.Automation.Language.CommandParameterAst]) {
+                if ($e.Argument) { return $null }
+                $flags.Add($false)
+                continue
+            }
+            $flags.Add($e -is [System.Management.Automation.Language.ArrayLiteralAst])
+        }
+        if ($flags.Count -ne $ArgCount) { return $null }
+        return ,$flags.ToArray()
+    } catch {
+        return $null
+    }
+}
+
 # Returns $Arguments (minus the first $Skip) as an array ready to splat into
-# a native command, matching what a direct native call would receive. An
-# argument PowerShell parsed as an array (claude --allowedTools Bash,Edit)
-# is joined back with commas, since splatting would split it into separate
-# arguments. Built in a list and returned with the unary comma so neither
-# the pipeline nor an if-expression unrolls it (a lone argument would
-# otherwise become a bare string that splatting spreads into characters).
+# a native command, matching what a direct native call would receive (see
+# Get-CPArrayLiteralFlags): array literals are joined with commas, any other
+# array is expanded into separate arguments. Built in a list and returned
+# with the unary comma so neither the pipeline nor an if-expression unrolls
+# it (a lone argument would otherwise become a bare string that splatting
+# spreads into characters).
 function ConvertTo-CPNativeArgs {
-    param([object[]]$Arguments, [int]$Skip = 0)
+    param([object[]]$Arguments, [int]$Skip = 0, [bool[]]$LiteralFlags = $null)
     $list = New-Object System.Collections.Generic.List[object]
     for ($i = $Skip; $i -lt $Arguments.Count; $i++) {
         $a = $Arguments[$i]
         if ($a -is [System.Array]) {
-            $list.Add(($a -join ','))
+            if ($LiteralFlags -and $LiteralFlags[$i]) {
+                $list.Add(($a -join ','))
+            } else {
+                foreach ($item in $a) { $list.Add($item) }
+            }
         } else {
             $list.Add($a)
         }
@@ -724,7 +811,8 @@ function claude {
         $host.UI.WriteErrorLine("claude-profile: 'claude' binary not found in PATH")
         return
     }
-    $Forward = ConvertTo-CPNativeArgs -Arguments $args
+    $Flags = Get-CPArrayLiteralFlags -Invocation $MyInvocation -ArgCount $args.Count
+    $Forward = ConvertTo-CPNativeArgs -Arguments $args -LiteralFlags $Flags
     & $ClaudePath @Forward
 }
 
@@ -1281,7 +1369,8 @@ function claude-profile {
             # No '--' stripping here: PowerShell itself consumes the first
             # bare '--' on any function call, so that one already acted as
             # the separator, and any '--' still in $args is meant for claude.
-            $Forward = ConvertTo-CPNativeArgs -Arguments $args -Skip 2
+            $Flags = Get-CPArrayLiteralFlags -Invocation $MyInvocation -ArgCount $args.Count
+            $Forward = ConvertTo-CPNativeArgs -Arguments $args -Skip 2 -LiteralFlags $Flags
             $ClaudePath = (Get-Command claude -CommandType Application -ErrorAction SilentlyContinue |
                            Select-Object -First 1).Source
             if (-not $ClaudePath) {

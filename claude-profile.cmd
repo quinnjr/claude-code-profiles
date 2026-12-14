@@ -3,8 +3,10 @@ setlocal enabledelayedexpansion
 :: Never resolve bare tool names (robocopy, curl, where, git, notepad, ...)
 :: from the current directory: cmd checks it before PATH, so a robocopy.bat
 :: planted in a cloned repo would run. claude and the editor are resolved
-:: to full paths and launched with this cleared again, so their own child
-:: processes keep normal lookup.
+:: to full paths and launched with the caller's own setting restored
+:: (_CP_CALLER_NODEF), so their child processes behave as without us.
+set "_CP_CALLER_NODEF="
+if defined NoDefaultCurrentDirectoryInExePath set "_CP_CALLER_NODEF=!NoDefaultCurrentDirectoryInExePath!"
 set "NoDefaultCurrentDirectoryInExePath=1"
 
 :: --- Platform-aware data directory ---
@@ -220,7 +222,7 @@ call :chars_ok _wcf_last "0123456789"
 if errorlevel 1 set "_wcf_last=0"
 set /a _wcf_elapsed=_wcf_now-_wcf_last
 if !_wcf_elapsed! geq !_CP_UPDATE_INTERVAL! (
-    echo claude-profile: warning: could not write update-check cache in %_CP_INSTALL_DIR% -- update notifications may not work until this is fixed >&2
+    echo claude-profile: warning: could not write update-check cache in !_CP_INSTALL_DIR! -- update notifications may not work until this is fixed >&2
     set "_wcf_tmp=!_wcf_marker!.tmp.%RANDOM%"
     2>nul >"!_wcf_tmp!" echo !_wcf_now!
     if exist "!_wcf_tmp!" (
@@ -618,7 +620,7 @@ if exist "%DATA_DIR%\skills\settings.json" goto :pool_guard_fail
 if exist "%DATA_DIR%\skills\.credentials.json" goto :pool_guard_fail
 exit /b 0
 :pool_guard_fail
-echo claude-profile: %DATA_DIR%\skills looks like a Claude Code profile, not a skill pool ^(the name 'skills' is now reserved^). Move that profile aside before using skill pools. >&2
+echo claude-profile: !DATA_DIR!\skills looks like a Claude Code profile, not a skill pool ^(the name 'skills' is now reserved^). Move that profile aside before using skill pools. >&2
 exit /b 1
 
 :: sync_profile <name> -> re-materializes managed skill junctions for the
@@ -777,10 +779,10 @@ if not exist "%DATA_DIR%\!_a1!\" (
 )
 >"%CD%\.claude-profile" echo(!_a1!
 if not exist "%CD%\.claude-profile" (
-    echo claude-profile: could not write %CD%\.claude-profile >&2
+    echo claude-profile: could not write !CD!\.claude-profile >&2
     exit /b 1
 )
-echo Wrote %CD%\.claude-profile ^(profile: !_a1!^)
+echo Wrote !CD!\.claude-profile ^(profile: !_a1!^)
 echo Run 'call claude-profile.cmd' here to activate it.
 exit /b 0
 
@@ -805,10 +807,10 @@ if not exist "%CD%\.claude-profile" (
 )
 del /f /q "%CD%\.claude-profile" >nul 2>&1
 if exist "%CD%\.claude-profile" (
-    echo claude-profile: could not remove %CD%\.claude-profile >&2
+    echo claude-profile: could not remove !CD!\.claude-profile >&2
     exit /b 1
 )
-echo Removed %CD%\.claude-profile
+echo Removed !CD!\.claude-profile
 exit /b 0
 
 :cmd_create
@@ -905,17 +907,18 @@ exit /b 0
 :: open_editor <path> -- %VISUAL%, else %EDITOR%, else notepad. 'call' lets
 :: a .cmd/.bat editor shim (e.g. code.cmd) return here afterwards.
 :open_editor
+set "_oe_path=%~1"
 set "_oe_cmd=notepad.exe"
 if defined EDITOR set "_oe_cmd=!EDITOR!"
 if defined VISUAL set "_oe_cmd=!VISUAL!"
 call :resolve_program _oe_cmd
 if errorlevel 1 (
-    echo claude-profile: editor '!_oe_cmd!' not found in PATH; settings file is at: %~1 >&2
+    echo claude-profile: editor '!_oe_cmd!' not found in PATH; settings file is at: !_oe_path! >&2
     exit /b 1
 )
 setlocal
-set "NoDefaultCurrentDirectoryInExePath="
-call "!_rx_bin!" "%~1"
+set "NoDefaultCurrentDirectoryInExePath=!_CP_CALLER_NODEF!"
+call "!_rx_bin!" "!_oe_path!"
 endlocal & exit /b %errorlevel%
 
 :: resolve_program <var-name> -> sets _rx_bin to the full path of the program
@@ -1076,11 +1079,17 @@ if not exist "!_ex_dir!\" (
 :: special-character handling), so '^', '&' and '!' arrive as typed.
 setlocal disabledelayedexpansion
 set "_ex_argfile=%TEMP%\cp-exec-%RANDOM%%RANDOM%.txt"
+:: The REM must run inside a FOR body for echo on to print it, but FOR
+:: substitution also runs over the expanded %*, so an argument like "%a"
+:: would become the loop value. The variable is '#' and its value is
+:: literally percent-hash, so substitution leaves that text unchanged; only
+:: the never-typed tilde-modifier form of it changes. (No percent signs in
+:: these comments: cmd expands them even on :: lines.)
 setlocal
-for %%a in (1) do (
+(
     set "prompt=$_"
     echo on
-    for %%b in (1) do rem * #%*#
+    for %%# in (%%#) do rem * #%*#
     @echo off
 ) > "%_ex_argfile%"
 endlocal
@@ -1088,10 +1097,15 @@ set "_ex_all="
 for /f "usebackq delims=" %%L in ("%_ex_argfile%") do set "_ex_all=%%L"
 del /f /q "%_ex_argfile%" >nul 2>&1
 setlocal enabledelayedexpansion
-:: The echoed line is "rem * #<args># ": drop through the first '#' and the
-:: trailing "# ".
+:: The echoed line is "rem * #<args>#" (possibly with trailing spaces): drop
+:: through the first '#', then trailing spaces, then the closing '#'.
 set "_ex_all=!_ex_all:*#=!"
-set "_ex_all=!_ex_all:~0,-2!"
+:cmd_exec_rtrim
+if "!_ex_all:~-1!"==" " (
+    set "_ex_all=!_ex_all:~0,-1!"
+    goto :cmd_exec_rtrim
+)
+if "!_ex_all:~-1!"=="#" set "_ex_all=!_ex_all:~0,-1!"
 set "_ex_rest=!_ex_all:*%0=!"
 set "_ex_rest=!_ex_rest:*%1=!"
 :: Drop an optional -- separator. Checked on the captured text with !var!
@@ -1117,27 +1131,28 @@ if not defined _ex_bin (
 :: CLAUDE_CONFIG_DIR is set inside this script's setlocal, so the caller's
 :: session is left untouched even when invoked with 'call'.
 set "CLAUDE_CONFIG_DIR=!_ex_dir!"
-set "NoDefaultCurrentDirectoryInExePath="
+set "NoDefaultCurrentDirectoryInExePath=!_CP_CALLER_NODEF!"
 :: Launch with the args in a FOR variable: it is substituted after cmd's
 :: special-character pass, so the text reaches claude exactly as the caller's
 :: shell handed it over, with no second parse ('^&' stays literal). Delayed
 :: expansion is switched off inside the loop body first, so '!' survives and
 :: a claude.cmd shim (npm install) does not inherit it. No 'call': it would
 :: re-expand '%'. A shim therefore replaces this script, which only ends
-:: it; 'exit /b' without a code keeps claude's exit code. Nothing may follow
+:: it. The exit code is passed explicitly: a bare 'exit /b' leaves the
+:: errorlevel, but 'cmd /c claude-profile.cmd ...' reports 0. Nothing may follow
 :: the launch inside the FOR block: after a chained shim ends, the rest of
 :: the block runs in the CALLER's context, where 'exit /b' would end the
 :: caller's own script.
 if defined _ex_rest goto :cmd_exec_launch_args
 setlocal disabledelayedexpansion
 "%_ex_bin%"
-exit /b
+exit /b %errorlevel%
 :cmd_exec_launch_args
 for /f "delims=" %%R in ("!_ex_rest!") do (
     setlocal disabledelayedexpansion
     "%_ex_bin%"%%R
 )
-exit /b
+exit /b %errorlevel%
 
 :cmd_show
 set "_sh_verb=show"
